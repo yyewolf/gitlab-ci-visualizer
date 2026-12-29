@@ -1,13 +1,14 @@
-import type { Job, MatrixInstance } from "../types";
+import type { DownstreamTarget, Job, MatrixInstance } from "../types";
 
 interface Props {
   job: Job | null;
   onClose: () => void;
-  downstreamPipeline?: boolean;
-  onViewDownstream?: (jobName: string) => void;
+  downstreamLoading: boolean;
+  downstreamError: string | null;
+  onViewDownstream: (jobName: string, target: DownstreamTarget) => void;
 }
 
-export default function JobDetails({ job, onClose, downstreamPipeline, onViewDownstream }: Props) {
+export default function JobDetails({ job, onClose, downstreamLoading, downstreamError, onViewDownstream }: Props) {
   if (!job) return null;
 
   return (
@@ -111,21 +112,24 @@ export default function JobDetails({ job, onClose, downstreamPipeline, onViewDow
             {job.trigger.include && (
               <Row label="File"><span className="font-mono">{job.trigger.include}</span></Row>
             )}
-            {downstreamPipeline && onViewDownstream && (
-              <button
-                onClick={() => onViewDownstream(job.name)}
-                className="mt-2 w-full text-left px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-[10px] text-sky-400 transition-colors"
-              >
-                View downstream pipeline →
-              </button>
-            )}
-            {!downstreamPipeline && (
-              <p className="mt-1 text-[10px] text-zinc-600 italic">
-                {job.trigger.include
-                  ? "Downstream pipeline not resolved (open in VS Code)"
-                  : "Downstream pipeline not resolved (GitLab connection required)"}
-              </p>
-            )}
+            {job.downstream_targets?.map((target, index) => (
+              <div key={index} className="mt-2 rounded border border-zinc-800 p-2">
+                {target.matrix_instance && <p className="break-all font-mono text-zinc-400">{target.matrix_instance}</p>}
+                {target.error ? (
+                  <p className="break-words text-amber-400">{target.error}</p>
+                ) : (
+                  <button
+                    onClick={() => onViewDownstream(job.name, target)}
+                    disabled={downstreamLoading}
+                    className="w-full break-all text-left text-sky-400 hover:text-sky-300 disabled:opacity-50"
+                  >
+                    {downstreamLoading ? "Loading…" : "View downstream pipeline →"}
+                    {target.trigger.project && <span className="block font-mono">{target.trigger.project}{target.trigger.branch && ` @ ${target.trigger.branch}`}</span>}
+                  </button>
+                )}
+              </div>
+            ))}
+            {downstreamError && <p role="alert" className="mt-2 break-words text-red-400">{downstreamError}</p>}
           </Section>
         )}
 

@@ -1,5 +1,5 @@
-import { useState, useCallback, useEffect } from "react";
-import type { Pipeline, Job, ConditionState, PipelineInput } from "./types";
+import { useState, useCallback, useEffect, useRef } from "react";
+import type { Pipeline, Job, ConditionState, DownstreamTarget, PipelineInput } from "./types";
 import ConditionPanel from "./components/ConditionPanel";
 import PipelineGraph from "./components/PipelineGraph";
 import ArtifactFlowView from "./components/ArtifactFlowView";
@@ -74,8 +74,30 @@ export default function App() {
   // Tracks whether the last triggered analysis used GitLab resolution.
   // Live-regen on file save will re-use this mode automatically.
   const [gitlabMode, setGitlabMode] = useState(false);
-  const [downstreamPipelines, setDownstreamPipelines] = useState<Record<string, Pipeline>>({});
-  const [downstreamNav, setDownstreamNav] = useState<DownstreamNav | null>(null);
+  const [downstreamPath, setDownstreamPath] = useState<DownstreamNav[]>([]);
+  const downstreamNav = downstreamPath[downstreamPath.length - 1];
+  const [downstreamLoading, setDownstreamLoading] = useState(false);
+  const [downstreamError, setDownstreamError] = useState<string | null>(null);
+  const downstreamRequest = useRef(0);
+  const analysisVariables = useRef<Record<string, string>>({});
+
+  const clearDownstreamRequest = useCallback(() => {
+    downstreamRequest.current++;
+    setDownstreamLoading(false);
+    setDownstreamError(null);
+  }, []);
+
+  const finishDownstream = useCallback((result: { requestId: number; jobName: string; pipeline?: Pipeline; error?: string }) => {
+    if (result.requestId !== downstreamRequest.current) return;
+    setDownstreamLoading(false);
+    if (!result.pipeline || result.error) {
+      setDownstreamError(result.error || "Could not load downstream pipeline");
+      return;
+    }
+    const nextPipeline = normalizePipeline(result.pipeline);
+    setDownstreamPath((path) => [...path, { jobName: result.jobName, pipeline: nextPipeline }]);
+    setSelectedJob(null);
+  }, []);
 
   // VSCode extension integration: listen for messages from the extension host.
   // Also used by the extension to deliver analysis results.
@@ -84,12 +106,12 @@ export default function App() {
       const msg = event.data;
       if (msg?.type === "pipeline") {
         setPipeline(normalizePipeline(msg.data));
-        setDownstreamPipelines({});
-        setDownstreamNav(null);
+        clearDownstreamRequest();
+        setDownstreamPath([]);
         setError(null);
         setLoading(false);
       } else if (msg?.type === "downstream-pipeline") {
-        setDownstreamPipelines((prev) => ({ ...prev, [msg.jobName]: normalizePipeline(msg.pipeline) }));
+        finishDownstream(msg);
       } else if (msg?.type === "error") {
         setError(msg.data);
         setPipeline(EMPTY_PIPELINE);
@@ -106,7 +128,7 @@ export default function App() {
     // Tell the extension host we're ready to receive the file.
     vscodeApi?.postMessage({ type: "ready" });
     return () => window.removeEventListener("message", handler);
-  }, []);
+  }, [clearDownstreamRequest, finishDownstream]);
 
   // Standalone (glvis CLI) mode: fetch the autodetected/--file .gitlab-ci.yml
   // and current branch from the server, then queue an auto-analyze.
@@ -150,17 +172,6 @@ export default function App() {
     return () => source.close();
   }, [loadInitial]);
 
-  useEffect(() => {
-    const keys = pipeline.suggested_variables;
-    if (!keys?.length) return;
-    setConditions((c) => {
-      const existing = new Set(c.extraVars.map((v) => v.key));
-      const toAdd = keys.filter((k) => !existing.has(k)).map((k) => ({ key: k, value: "" }));
-      if (toAdd.length === 0) return c;
-      return { ...c, extraVars: [...c.extraVars, ...toAdd] };
-    });
-  }, [pipeline.suggested_variables]);
-
   const buildVars = useCallback((c: ConditionState): Record<string, string> => {
     const vars: Record<string, string> = {};
     if (c.pipelineSource) vars["CI_PIPELINE_SOURCE"] = c.pipelineSource;
@@ -172,23 +183,51 @@ export default function App() {
     return vars;
   }, []);
 
-  const onViewDownstream = useCallback((jobName: string) => {
-    const dp = downstreamPipelines[jobName];
-    if (dp) setDownstreamNav({ jobName, pipeline: dp });
-  }, [downstreamPipelines]);
+  const onViewDownstream = useCallback(async (job: string, target: DownstreamTarget) => {
+    const requestId = ++downstreamRequest.current;
+    const jobName = target.matrix_instance ? `${job} [${target.matrix_instance}]` : job;
+    const payload = { trigger: target.trigger, variables: analysisVariables.current };
+    setDownstreamLoading(true);
+    setDownstreamError(null);
+    if (vscodeApi) {
+      vscodeApi.postMessage({ type: "view-downstream", requestId, jobName, payload });
+      return;
+    }
+    try {
+      const response = await fetch("/api/downstream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        finishDownstream({ requestId, jobName, error: (await response.text()).trim() });
+        return;
+      }
+      const data: Pipeline = await response.json();
+      finishDownstream({ requestId, jobName, pipeline: data, error: data.error });
+    } catch (error) {
+      finishDownstream({ requestId, jobName, error: String(error) });
+    }
+  }, [finishDownstream]);
+
+  const selectJob = (job: Job | null) => {
+    clearDownstreamRequest();
+    setSelectedJob(job);
+  };
 
   const analyze = useCallback(async () => {
     if (!conditions.yaml) return;
     setLoading(true);
     setError(null);
     setSelectedJob(null);
-    setDownstreamPipelines({});
-    setDownstreamNav(null);
+    clearDownstreamRequest();
+    setDownstreamPath([]);
 
     const payload: PipelineInput = {
       yaml: conditions.yaml,
       variables: buildVars(conditions),
     };
+    analysisVariables.current = payload.variables;
 
     // In VSCode webview mode, delegate to the extension host via postMessage.
     // The response arrives through the message listener above (setLoading handled there).
@@ -216,7 +255,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [conditions, buildVars]);
+  }, [conditions, buildVars, clearDownstreamRequest]);
 
   // Sends the YAML to the extension host for GitLab-resolved analysis.
   // Only meaningful inside a VS Code webview; standalone mode falls back to local.
@@ -230,6 +269,9 @@ export default function App() {
       yaml: conditions.yaml,
       variables: buildVars(conditions),
     };
+    analysisVariables.current = payload.variables;
+    clearDownstreamRequest();
+    setDownstreamPath([]);
 
     if (vscodeApi) {
       vscodeApi.postMessage({ type: "analyze-with-gitlab", payload });
@@ -240,8 +282,6 @@ export default function App() {
     // GitLab CI lint API, then we analyze the merged YAML and resolve any
     // downstream trigger pipelines.
     setSelectedJob(null);
-    setDownstreamPipelines({});
-    setDownstreamNav(null);
     try {
       const resolveRes = await fetch("/api/resolve", {
         method: "POST",
@@ -266,41 +306,13 @@ export default function App() {
         setPipeline(EMPTY_PIPELINE);
         return;
       }
-      const resolved = normalizePipeline(data);
-      setPipeline(resolved);
-      void resolveDownstream(resolved, payload.variables);
+      setPipeline(normalizePipeline(data));
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
     }
-  }, [conditions, buildVars]);
-
-  // Standalone downstream resolution: for each enabled trigger job, ask the Go
-  // server to resolve + analyze its downstream pipeline and store the result.
-  const resolveDownstream = useCallback(
-    async (analyzed: Pipeline, variables: Record<string, string>) => {
-      const triggerJobs = analyzed.jobs.filter((j) => j.trigger && j.enabled);
-      await Promise.all(
-        triggerJobs.map(async (j) => {
-          try {
-            const res = await fetch("/api/downstream", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ trigger: j.trigger, variables }),
-            });
-            if (!res.ok) return;
-            const dp: Pipeline = await res.json();
-            if (dp.error) return;
-            setDownstreamPipelines((prev) => ({ ...prev, [j.name]: normalizePipeline(dp) }));
-          } catch {
-            // Silently skip unresolvable downstream pipelines.
-          }
-        })
-      );
-    },
-    []
-  );
+  }, [conditions, buildVars, clearDownstreamRequest]);
 
   const [pendingAnalyze, setPendingAnalyze] = useState(false);
 
@@ -316,6 +328,9 @@ export default function App() {
   }, [pendingAnalyze, conditions.yaml, analyze, analyzeWithGitlab, gitlabMode]);
 
   const [sidebarOpen, setSidebarOpen] = useState(!vscodeApi);
+  const [sidebarWidth, setSidebarWidth] = useState(256);
+  const dragOrigin = useRef<{ x: number; width: number } | null>(null);
+  const resizeSidebar = (width: number) => setSidebarWidth(Math.max(224, Math.min(800, window.innerWidth * 0.65, width)));
 
   // When in downstream nav, all views operate on the downstream pipeline.
   const activePipeline = downstreamNav?.pipeline ?? pipeline;
@@ -326,8 +341,8 @@ export default function App() {
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
       {/* Collapsible sidebar */}
-      <div className={`flex-shrink-0 overflow-hidden transition-[width] duration-200 ease-in-out ${sidebarOpen ? "w-64" : "w-0"}`}>
-        <div className="w-64 h-full">
+      <div className="flex-shrink-0 overflow-hidden" style={{ width: sidebarOpen ? `min(${sidebarWidth}px, 65vw)` : 0 }}>
+        <div className="w-full h-full">
           <ConditionPanel
             state={conditions}
             onChange={setConditions}
@@ -336,9 +351,37 @@ export default function App() {
             gitlabMode={gitlabMode}
             loading={loading}
             suggestedBranches={pipeline.suggested_branches}
+            suggestedVariables={pipeline.suggested_variables}
+            variableDefaults={pipeline.variable_defaults}
           />
         </div>
       </div>
+      {sidebarOpen && (
+        <div
+          role="separator"
+          aria-label="Resize conditions sidebar"
+          aria-orientation="vertical"
+          aria-valuemin={224}
+          aria-valuemax={800}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          className="w-1.5 shrink-0 cursor-col-resize touch-none bg-zinc-800 hover:bg-sky-600 focus-visible:bg-sky-600"
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            dragOrigin.current = { x: event.clientX, width: Math.min(sidebarWidth, window.innerWidth * 0.65) };
+          }}
+          onPointerMove={(event) => {
+            if (dragOrigin.current) resizeSidebar(dragOrigin.current.width + event.clientX - dragOrigin.current.x);
+          }}
+          onLostPointerCapture={() => { dragOrigin.current = null; }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            resizeSidebar(sidebarWidth + (event.key === "ArrowRight" ? 24 : -24));
+          }}
+        />
+      )}
 
       {/* Toggle strip */}
       <button
@@ -358,7 +401,7 @@ export default function App() {
           {downstreamNav && (
             <div className="flex items-center gap-2">
               <button
-                onClick={() => { setDownstreamNav(null); setSelectedJob(null); }}
+                onClick={() => { setDownstreamPath((path) => path.slice(0, -1)); selectJob(null); }}
                 className="text-zinc-400 hover:text-zinc-200 transition-colors"
               >
                 ← Main
@@ -470,14 +513,14 @@ export default function App() {
             <ArtifactFlowView
               pipeline={activePipeline}
               selectedJob={selectedJob}
-              onSelectJob={setSelectedJob}
+              onSelectJob={selectJob}
               showDisabled={showDisabled}
             />
           ) : (
             <PipelineGraph
               pipeline={activePipeline}
               selectedJob={selectedJob}
-              onSelectJob={setSelectedJob}
+              onSelectJob={selectJob}
               showStageEdges={showStageEdges}
               showDisabled={showDisabled}
             />
@@ -485,8 +528,9 @@ export default function App() {
 
           <JobDetails
             job={selectedJob}
-            onClose={() => setSelectedJob(null)}
-            downstreamPipeline={selectedJob?.trigger ? !!downstreamPipelines[selectedJob.name] : false}
+            onClose={() => selectJob(null)}
+            downstreamLoading={downstreamLoading}
+            downstreamError={downstreamError}
             onViewDownstream={onViewDownstream}
           />
         </div>

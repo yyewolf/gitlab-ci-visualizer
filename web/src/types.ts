@@ -10,6 +10,7 @@ export interface Pipeline {
   artifact_edges?: Edge[];
   suggested_branches?: string[];
   suggested_variables?: string[];
+  variable_defaults?: Record<string, string>;
   warnings?: string[];
   error?: string;
 }
@@ -39,6 +40,14 @@ export interface Job {
   needs_no_artifacts?: string[];
   dependencies?: string[];
   trigger?: TriggerInfo;
+  downstream_targets?: DownstreamTarget[];
+}
+
+export interface DownstreamTarget {
+  matrix_instance?: string;
+  trigger: TriggerInfo;
+  error?: string;
+  missing?: string[];
 }
 
 export interface TriggerInfo {

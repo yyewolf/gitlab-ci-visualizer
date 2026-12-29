@@ -135,6 +135,37 @@ func (c Config) FetchRawFile(ctx context.Context, project, filePath, ref string)
 	return string(data), nil
 }
 
+func (c Config) DefaultBranch(ctx context.Context, project string) (string, error) {
+	if !c.Configured() {
+		return "", &APIError{Message: "no GitLab token configured; run `glvis login`"}
+	}
+	apiURL := fmt.Sprintf("%s/api/v4/projects/%s", c.URL, url.PathEscape(project))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.Token)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", &APIError{Message: fmt.Sprintf("failed to reach GitLab at %s: %v", c.URL, err)}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", &APIError{Status: resp.StatusCode, Message: fmt.Sprintf("failed to read project %q (HTTP %d)", project, resp.StatusCode)}
+	}
+	var metadata struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+		return "", err
+	}
+	if metadata.DefaultBranch == "" {
+		return "", &APIError{Status: http.StatusNotFound, Message: fmt.Sprintf("no default branch found for project %q", project)}
+	}
+	return metadata.DefaultBranch, nil
+}
+
 // ValidateToken checks the token against GET /api/v4/user and returns the
 // authenticated username on success.
 func (c Config) ValidateToken(ctx context.Context) (string, error) {

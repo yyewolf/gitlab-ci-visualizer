@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -62,12 +64,8 @@ func handleResolve(opts Options) http.HandlerFunc {
 // downstreamRequest resolves a single trigger job's downstream pipeline and
 // returns it already analyzed (so the frontend gets a ready-to-render result).
 type downstreamRequest struct {
-	Trigger struct {
-		Project string `json:"project"`
-		Branch  string `json:"branch"`
-		Include string `json:"include"`
-	} `json:"trigger"`
-	Variables map[string]string `json:"variables"`
+	Trigger   gitlabci.TriggerInfo `json:"trigger"`
+	Variables map[string]string    `json:"variables"`
 }
 
 // handleDownstream resolves a trigger:'s downstream YAML (local include or
@@ -88,6 +86,15 @@ func handleDownstream(opts Options) http.HandlerFunc {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+
+		if req.Trigger.Project != "" && req.Trigger.Branch == "" {
+			branch, err := opts.GitLab.DefaultBranch(r.Context(), req.Trigger.Project)
+			if err != nil {
+				writeAPIError(w, err)
+				return
+			}
+			req.Trigger.Branch = branch
 		}
 
 		yaml, source, err := resolveDownstreamYAML(r.Context(), opts, req)
@@ -133,14 +140,14 @@ func resolveDownstreamYAML(ctx context.Context, opts Options, req downstreamRequ
 
 	case req.Trigger.Project != "":
 		branch := req.Trigger.Branch
-		if branch == "" {
-			branch = req.Variables["CI_COMMIT_BRANCH"]
-		}
-		if branch == "" {
-			branch = "main"
-		}
 		raw, err := opts.GitLab.FetchRawFile(ctx, req.Trigger.Project, ".gitlab-ci.yml", branch)
 		if err != nil {
+			var apiErr *gitlab.APIError
+			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+				return "", "", &gitlab.APIError{Status: http.StatusNotFound, Message: fmt.Sprintf(
+					"Cannot read .gitlab-ci.yml in %q at %q (HTTP 404). Check access and whether the project, branch, and file exist.",
+					req.Trigger.Project, branch)}
+			}
 			return "", "", err
 		}
 		// Best-effort include resolution; fall back to the raw file on error.

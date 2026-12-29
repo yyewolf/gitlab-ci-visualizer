@@ -8,42 +8,44 @@ type Input struct {
 
 // Output is the JSON returned from POST /api/analyze.
 type Output struct {
-	Stages             []string `json:"stages"`
-	Jobs               []Job    `json:"jobs"`
-	Edges              []Edge   `json:"edges"`
-	ArtifactEdges      []Edge   `json:"artifact_edges,omitempty"`
-	SuggestedBranches  []string `json:"suggested_branches,omitempty"`
-	SuggestedVariables []string `json:"suggested_variables,omitempty"`
-	Warnings           []string `json:"warnings,omitempty"`
-	Error              string   `json:"error,omitempty"`
+	Stages             []string          `json:"stages"`
+	Jobs               []Job             `json:"jobs"`
+	Edges              []Edge            `json:"edges"`
+	ArtifactEdges      []Edge            `json:"artifact_edges,omitempty"`
+	SuggestedBranches  []string          `json:"suggested_branches,omitempty"`
+	SuggestedVariables []string          `json:"suggested_variables,omitempty"`
+	VariableDefaults   map[string]string `json:"variable_defaults,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	Error              string            `json:"error,omitempty"`
 }
 
 // Job is a resolved, analysed CI job.
 type Job struct {
-	Name             string            `json:"name"`
-	Stage            string            `json:"stage"`
-	Enabled          bool              `json:"enabled"`
-	When             string            `json:"when"`
-	AllowFailure     bool              `json:"allow_failure"`
-	Interruptible    bool              `json:"interruptible"`
-	Image            string            `json:"image,omitempty"`
-	Needs            []string          `json:"needs"`
-	HasExplicitNeeds bool              `json:"has_explicit_needs"`
-	Artifacts        *Artifacts        `json:"artifacts,omitempty"`
-	Variables        map[string]string `json:"variables,omitempty"`
-	Tags             []string          `json:"tags,omitempty"`
-	Environment      string            `json:"environment,omitempty"`
-	ResourceGroup    string            `json:"resource_group,omitempty"`
-	ParallelCount    int               `json:"parallel_count,omitempty"`
-	MatrixInstances  []MatrixInstance  `json:"matrix_instances,omitempty"`
-	RulesTrace       []RuleTrace       `json:"rules_trace"`
-	Retry               int         `json:"retry,omitempty"`
-	Release             bool        `json:"release,omitempty"`
-	Coverage            bool        `json:"coverage,omitempty"`
-	Pages               bool        `json:"pages,omitempty"`
-	NeedsNoArtifacts    []string    `json:"needs_no_artifacts,omitempty"`
-	Dependencies        *[]string   `json:"dependencies,omitempty"`
-	Trigger             *TriggerInfo `json:"trigger,omitempty"`
+	Name              string             `json:"name"`
+	Stage             string             `json:"stage"`
+	Enabled           bool               `json:"enabled"`
+	When              string             `json:"when"`
+	AllowFailure      bool               `json:"allow_failure"`
+	Interruptible     bool               `json:"interruptible"`
+	Image             string             `json:"image,omitempty"`
+	Needs             []string           `json:"needs"`
+	HasExplicitNeeds  bool               `json:"has_explicit_needs"`
+	Artifacts         *Artifacts         `json:"artifacts,omitempty"`
+	Variables         map[string]string  `json:"variables,omitempty"`
+	Tags              []string           `json:"tags,omitempty"`
+	Environment       string             `json:"environment,omitempty"`
+	ResourceGroup     string             `json:"resource_group,omitempty"`
+	ParallelCount     int                `json:"parallel_count,omitempty"`
+	MatrixInstances   []MatrixInstance   `json:"matrix_instances,omitempty"`
+	RulesTrace        []RuleTrace        `json:"rules_trace"`
+	Retry             int                `json:"retry,omitempty"`
+	Release           bool               `json:"release,omitempty"`
+	Coverage          bool               `json:"coverage,omitempty"`
+	Pages             bool               `json:"pages,omitempty"`
+	NeedsNoArtifacts  []string           `json:"needs_no_artifacts,omitempty"`
+	Dependencies      *[]string          `json:"dependencies,omitempty"`
+	Trigger           *TriggerInfo       `json:"trigger,omitempty"`
+	DownstreamTargets []DownstreamTarget `json:"downstream_targets,omitempty"`
 }
 
 // TriggerInfo describes a trigger: keyword pointing to a downstream pipeline.
@@ -53,6 +55,13 @@ type TriggerInfo struct {
 	Branch   string `json:"branch,omitempty"`   // target branch for multi-project
 	Strategy string `json:"strategy,omitempty"` // "depend" etc.
 	Include  string `json:"include,omitempty"`  // local file path for parent-child
+}
+
+type DownstreamTarget struct {
+	MatrixInstance string      `json:"matrix_instance,omitempty"`
+	Trigger        TriggerInfo `json:"trigger"`
+	Error          string      `json:"error,omitempty"`
+	Missing        []string    `json:"missing,omitempty"`
 }
 
 // Artifacts holds the artifact configuration of a job.

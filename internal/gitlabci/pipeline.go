@@ -34,6 +34,7 @@ func Analyze(input Input) (*Output, error) {
 			continue // template / hidden job
 		}
 		j := processJob(name, raw, vars, stageIdx)
+		j.DownstreamTargets = resolveTriggerTargets(j, ci.variables, input.Variables)
 		jobs = append(jobs, j)
 	}
 
@@ -77,13 +78,31 @@ func Analyze(input Input) (*Output, error) {
 		}
 	}
 
+	suggested := extractSuggestedVariables(ci)
+	seen := make(map[string]bool)
+	for _, name := range suggested {
+		seen[name] = true
+	}
+	for _, job := range jobs {
+		for _, target := range job.DownstreamTargets {
+			for _, name := range target.Missing {
+				if !seen[name] {
+					suggested = append(suggested, name)
+					seen[name] = true
+				}
+			}
+		}
+	}
+	sort.Strings(suggested)
+
 	return &Output{
 		Stages:             ci.stages,
 		Jobs:               jobs,
 		Edges:              computeEdges(jobs, stageIdx),
 		ArtifactEdges:      computeArtifactEdges(jobs, stageIdx),
 		SuggestedBranches:  extractSuggestedBranches(ci),
-		SuggestedVariables: extractSuggestedVariables(ci),
+		SuggestedVariables: suggested,
+		VariableDefaults:   ci.variables,
 		Warnings:           warnings,
 	}, nil
 }
@@ -98,17 +117,17 @@ func processJob(name string, raw map[string]interface{}, vars map[string]string,
 	}
 
 	j := Job{
-		Name:         name,
-		Stage:        stage,
-		When:         "on_success",
-		Needs:        []string{},
-		RulesTrace:   []RuleTrace{},
+		Name:          name,
+		Stage:         stage,
+		When:          "on_success",
+		Needs:         []string{},
+		RulesTrace:    []RuleTrace{},
 		AllowFailure:  getBool(raw, "allow_failure", false),
 		Interruptible: getBool(raw, "interruptible", false),
-		Image:        extractImage(raw["image"]),
+		Image:         extractImage(raw["image"]),
 		ResourceGroup: getStr(raw, "resource_group"),
-		Environment:  extractEnvironment(raw["environment"]),
-		Tags:         extractTags(raw["tags"]),
+		Environment:   extractEnvironment(raw["environment"]),
+		Tags:          extractTags(raw["tags"]),
 	}
 
 	// Job-level variables (merged for rule evaluation)
@@ -453,9 +472,9 @@ func computeArtifactEdges(jobs []Job, stageIdx map[string]int) []Edge {
 		}
 	}
 
-  seen := make(map[string]bool)
-  edges := []Edge{}
-  addEdge := func(from, to string) {
+	seen := make(map[string]bool)
+	edges := []Edge{}
+	addEdge := func(from, to string) {
 		if !producers[from] {
 			return
 		}
@@ -836,10 +855,10 @@ func regexToBranchExample(pattern string) string {
 
 // predefined GitLab CI variables already covered by the UI's dedicated fields.
 var predefinedCIVars = map[string]bool{
-	"CI_COMMIT_BRANCH":    true,
-	"CI_COMMIT_TAG":       true,
-	"CI_PIPELINE_SOURCE":  true,
-	"CI_COMMIT_REF_NAME":  true,
+	"CI_COMMIT_BRANCH":   true,
+	"CI_COMMIT_TAG":      true,
+	"CI_PIPELINE_SOURCE": true,
+	"CI_COMMIT_REF_NAME": true,
 }
 
 func extractSuggestedVariables(ci *parsedCI) []string {

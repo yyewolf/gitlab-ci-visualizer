@@ -409,7 +409,6 @@ class PreviewPanel {
             this.panel.webview.postMessage({ type: "error", data: result.error });
           } else {
             this.panel.webview.postMessage({ type: "pipeline", data: result });
-            this.resolveDownstreamPipelines(result, msg.payload).catch(() => {});
           }
           break;
         }
@@ -425,8 +424,18 @@ class PreviewPanel {
             this.panel.webview.postMessage({ type: "error", data: result.error });
           } else {
             this.panel.webview.postMessage({ type: "pipeline", data: result });
-            this.resolveDownstreamPipelines(result, msg.payload).catch(() => {});
           }
+          break;
+        }
+
+        case "view-downstream": {
+          const result = await this.resolveDownstream(msg.payload);
+          this.panel.webview.postMessage({
+            type: "downstream-pipeline",
+            requestId: msg.requestId,
+            jobName: msg.jobName,
+            ...result,
+          });
           break;
         }
       }
@@ -478,42 +487,23 @@ class PreviewPanel {
     }
   }
 
-  // Resolves downstream trigger pipelines via the server's /api/downstream,
-  // which returns each one already analyzed.
-  private async resolveDownstreamPipelines(
-    analysisResult: Record<string, unknown>,
-    payload: { yaml: string; variables: Record<string, string> }
-  ): Promise<void> {
-    const jobs = analysisResult["jobs"] as Array<Record<string, unknown>> | undefined;
-    if (!jobs?.length) return;
-
-    const triggerJobs = jobs.filter((j) => j["trigger"] && j["enabled"]);
-    if (!triggerJobs.length) return;
-
-    const base = await this.getServer();
-
-    await Promise.all(triggerJobs.map(async (j) => {
-      const jobName = j["name"] as string;
-      const trigger = j["trigger"];
-      try {
-        const res = await fetch(`${base}/api/downstream`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ trigger, variables: payload.variables }),
-        });
-        if (!res.ok) return;
-        const pipeline = (await res.json()) as Record<string, unknown>;
-        if ("error" in pipeline && pipeline["error"]) return;
-
-        this.panel.webview.postMessage({
-          type: "downstream-pipeline",
-          jobName,
-          pipeline,
-        });
-      } catch {
-        // Silently skip unresolvable downstream pipelines
-      }
-    }));
+  private async resolveDownstream(payload: {
+    trigger: unknown;
+    variables: Record<string, string>;
+  }): Promise<{ pipeline?: Record<string, unknown>; error?: string }> {
+    try {
+      const base = await this.getServer();
+      const response = await fetch(`${base}/api/downstream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) return { error: (await response.text()).trim() };
+      const pipeline = (await response.json()) as Record<string, unknown>;
+      return typeof pipeline.error === "string" && pipeline.error ? { error: pipeline.error } : { pipeline };
+    } catch (error) {
+      return { error: String(error) };
+    }
   }
 
   // getServer lazily starts a `glvis` server process (once per panel) and

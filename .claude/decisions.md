@@ -276,3 +276,9 @@ Skip if `--no-browser` is passed or `$GLVIS_NO_BROWSER` is set (useful for CI).
   graph. Band height = `STAGE_HEADER_H + maxJobsInStage*(NODE_H+JOB_GAP)`.
   _Rationale: the user wanted stage structure shown as boundaries that move
   with the graph, not detached chips that ignore zoom/pan._
+- **2026-12-29** — Expand trigger project and branch in the Go analyzer per
+  matrix entry and load downstream graphs only on selection. _Rationale:
+  CLI and VS Code share expansion, and matrix jobs do not fan out API calls._
+- **2026-12-29** — Treat variable suggestions and YAML defaults as display-only
+  until explicitly overridden. _Rationale: a blank placeholder must not replace
+  a declared default._
