@@ -34,15 +34,19 @@ Run **GitLab CI: Configure Authentication** from the command palette to store a 
 - **Triggered downstream pipelines** - jobs with `trigger:` automatically resolve their downstream pipeline:
   - `trigger: {include: child.yml}` reads the file from your workspace (no token needed)
   - `trigger: {project: group/project}` fetches and lints the downstream project via the GitLab API
-  - Click the trigger job, then **View downstream pipeline →** to navigate into the selected target.
+  - Select a trigger job to see a card for each expanded project and branch.
+    **View downstream pipeline →** opens the target in a tab alongside the main pipeline.
+    Switching or reopening tabs reuses the loaded graph until you analyze again.
     For multi-project triggers, `project` and `branch` expand `$VAR` and `${VAR}` using
     YAML variables, matrix values, and explicit analysis overrides. Supply values not
     available in YAML (such as `CI_PIPELINE_IID`) in Variables, then analyze again.
     The target branch must already exist; this previews configuration, not a historical run.
 
 The Conditions sidebar can be widened by dragging its divider (or focusing it
-and pressing the arrow keys). In Variables, YAML defaults are shown separately
-from overrides; only explicit overrides are passed to the analyzer.
+and pressing the arrow keys). In Variables, defaults are shown separately from
+overrides; only explicit overrides are passed to the analyzer. Use the file icon
+to preview multiline values from the configuration. GitLab project and group
+variable contents are not fetched.
 
 ### Installing from a .vsix file
 

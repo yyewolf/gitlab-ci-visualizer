@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { ConditionState } from "../types";
 
 interface Props {
@@ -28,6 +28,13 @@ const PIPELINE_SOURCES = [
 
 export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, suggestedBranches, suggestedVariables = [], variableDefaults = {} }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState({ name: "", value: "" });
+
+  function showPreview(name: string, value: string) {
+    setPreview({ name, value });
+    previewDialog.current?.showModal();
+  }
 
   function set(patch: Partial<ConditionState>) {
     onChange({ ...state, ...patch });
@@ -186,13 +193,21 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
                   value={v.key}
                   onChange={(e) => updateVar(i, "key", e.target.value)}
                 />
-                <input
+                {/[\r\n]/.test(v.value) ? (
+                  <textarea
+                    className={`${input} flex-1 min-w-0`}
+                    aria-label={`Override value for ${v.key || "new variable"}`}
+                    rows={2}
+                    value={v.value}
+                    onChange={(e) => updateVar(i, "value", e.target.value)}
+                  />
+                ) : <input
                   className={`${input} flex-1 min-w-0`}
                   aria-label={`Override value for ${v.key || "new variable"}`}
                   placeholder="value"
                   value={v.value}
                   onChange={(e) => updateVar(i, "value", e.target.value)}
-                />
+                />}
                 <button
                   onClick={() => removeVar(i)}
                   aria-label={`Remove override for ${v.key || "new variable"}`}
@@ -207,14 +222,27 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
               .filter((key) => !state.extraVars.some((variable) => variable.key === key))
               .map((key) => {
                 const hasDefault = Object.prototype.hasOwnProperty.call(variableDefaults, key);
+                const value = hasDefault ? variableDefaults[key] : undefined;
                 return (
                   <div key={key} className="min-w-max flex items-center gap-2 border-b border-zinc-800 py-1">
                     <code className="text-zinc-200">{key}</code>
-                    <span className="whitespace-nowrap text-zinc-400">
-                      {hasDefault ? `YAML: ${variableDefaults[key] === "" ? '""' : variableDefaults[key]}` : "Not available"}
-                    </span>
+                    {value !== undefined && /[\r\n]/.test(value) ? (
+                      <button
+                        type="button"
+                        aria-label={`Preview file content for ${key}`}
+                        title="Preview multiline content"
+                        onClick={() => showPreview(key, value)}
+                        className="rounded p-1 text-sky-400 hover:bg-zinc-800 hover:text-sky-300"
+                      >
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                          <path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" strokeLinejoin="round" strokeLinecap="round" />
+                        </svg>
+                      </button>
+                    ) : (
+                      <span className="whitespace-nowrap text-zinc-400">{value === "" ? '""' : value ?? "Not available"}</span>
+                    )}
                     <button
-                      onClick={() => addVar(key, hasDefault ? variableDefaults[key] : "")}
+                      onClick={() => addVar(key, value ?? "")}
                       aria-label={`Override ${key}`}
                       className="ml-auto px-1 text-sky-400 hover:text-sky-300"
                     >Override</button>
@@ -240,6 +268,20 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
           </p>
         )}
       </div>
+
+      <dialog
+        ref={previewDialog}
+        aria-labelledby="variable-preview-title"
+        className="w-[min(42rem,90vw)] rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 backdrop:bg-black/70"
+      >
+        <div className="mb-3 flex items-center justify-between gap-4">
+          <h2 id="variable-preview-title" className="min-w-0 break-all font-mono text-sm">{preview.name}</h2>
+          <form method="dialog">
+            <button className={btn}>Close</button>
+          </form>
+        </div>
+        <pre className="max-h-[60vh] overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview.value}</pre>
+      </dialog>
     </aside>
   );
 }

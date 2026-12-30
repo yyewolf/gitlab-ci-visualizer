@@ -282,3 +282,6 @@ Skip if `--no-browser` is passed or `$GLVIS_NO_BROWSER` is set (useful for CI).
 - **2026-12-29** — Treat variable suggestions and YAML defaults as display-only
   until explicitly overridden. _Rationale: a blank placeholder must not replace
   a declared default._
+- **2026-12-30** — Keep downstream graphs in project/branch tabs for the lifetime
+  of one analysis. _Rationale: users can switch between targets without
+  requesting the same configuration from GitLab again._

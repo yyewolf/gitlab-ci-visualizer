@@ -433,7 +433,6 @@ class PreviewPanel {
           this.panel.webview.postMessage({
             type: "downstream-pipeline",
             requestId: msg.requestId,
-            jobName: msg.jobName,
             ...result,
           });
           break;

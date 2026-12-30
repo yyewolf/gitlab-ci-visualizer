@@ -5,8 +5,10 @@ interface Props {
   onClose: () => void;
   downstreamLoading: boolean;
   downstreamError: string | null;
-  onViewDownstream: (jobName: string, target: DownstreamTarget) => void;
+  onViewDownstream: (target: DownstreamTarget) => void;
 }
+
+const instanceCard = "rounded-md border border-zinc-700/60 bg-zinc-800/60 px-2.5 py-2 hover:border-zinc-600 transition-colors";
 
 export default function JobDetails({ job, onClose, downstreamLoading, downstreamError, onViewDownstream }: Props) {
   if (!job) return null;
@@ -106,29 +108,40 @@ export default function JobDetails({ job, onClose, downstreamLoading, downstream
             ) : (
               <Row label="Type">multi-project</Row>
             )}
-            {job.trigger.project && <Row label="Project">{job.trigger.project}</Row>}
-            {job.trigger.branch && <Row label="Branch">{job.trigger.branch}</Row>}
             {job.trigger.strategy && <Row label="Strategy">{job.trigger.strategy}</Row>}
-            {job.trigger.include && (
-              <Row label="File"><span className="font-mono">{job.trigger.include}</span></Row>
-            )}
-            {job.downstream_targets?.map((target, index) => (
-              <div key={index} className="mt-2 rounded border border-zinc-800 p-2">
-                {target.matrix_instance && <p className="break-all font-mono text-zinc-400">{target.matrix_instance}</p>}
-                {target.error ? (
-                  <p className="break-words text-amber-400">{target.error}</p>
-                ) : (
-                  <button
-                    onClick={() => onViewDownstream(job.name, target)}
-                    disabled={downstreamLoading}
-                    className="w-full break-all text-left text-sky-400 hover:text-sky-300 disabled:opacity-50"
-                  >
-                    {downstreamLoading ? "Loading…" : "View downstream pipeline →"}
-                    {target.trigger.project && <span className="block font-mono">{target.trigger.project}{target.trigger.branch && ` @ ${target.trigger.branch}`}</span>}
-                  </button>
-                )}
-              </div>
-            ))}
+            <div className="mt-2 space-y-1.5">
+              {job.downstream_targets?.map((target, index) => (
+                <div key={index} className={instanceCard}>
+                  <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-[10px] leading-snug">
+                    {target.trigger.include ? (
+                      <>
+                        <dt className="text-zinc-400">File</dt>
+                        <dd className="break-all font-mono text-violet-300">{target.trigger.include}</dd>
+                      </>
+                    ) : (
+                      <>
+                        <dt className="text-zinc-400">Project</dt>
+                        <dd className="break-all font-mono text-violet-300">{target.trigger.project || "Unresolved"}</dd>
+                        <dt className="text-zinc-400">Branch</dt>
+                        <dd className="break-all font-mono text-violet-300">{target.trigger.branch || (job.trigger?.branch ? "Unresolved" : "Default branch")}</dd>
+                      </>
+                    )}
+                  </dl>
+                  {target.error ? (
+                    <p className="mt-2 break-words text-[10px] text-amber-400">{target.error}</p>
+                  ) : (
+                    <button
+                      onClick={() => onViewDownstream(target)}
+                      disabled={downstreamLoading}
+                      aria-label={`View downstream pipeline: ${target.trigger.project || target.trigger.include}${target.trigger.branch ? ` @ ${target.trigger.branch}` : ""}`}
+                      className="mt-2 text-left text-[10px] text-sky-400 hover:text-sky-300 hover:underline disabled:opacity-50"
+                    >
+                      {downstreamLoading ? "Loading…" : "View downstream pipeline →"}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
             {downstreamError && <p role="alert" className="mt-2 break-words text-red-400">{downstreamError}</p>}
           </Section>
         )}
@@ -174,7 +187,7 @@ function MatrixSection({ job, instances }: { job: Job; instances: MatrixInstance
           return (
             <div
               key={inst.name}
-              className="rounded-md border border-zinc-700/60 bg-zinc-800/60 px-2.5 py-2 hover:border-zinc-600 transition-colors"
+              className={instanceCard}
             >
               {/* instance name row */}
               <div className="flex items-center gap-1.5 mb-1.5">

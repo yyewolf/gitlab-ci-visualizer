@@ -58,7 +58,7 @@ samples/
 1. User sets conditions (branch, pipeline source, variables) → frontend sends `PipelineInput` JSON to `POST /api/analyze`.
 2. Server: `parser.go` unmarshals YAML and resolves `extends`, `pipeline.go` resolves jobs, evaluates rules, computes dependency edges, artifact edges, and extracts trigger info, emits `Output` JSON.
 3. Frontend receives `Output` (stages, jobs, edges, artifact_edges, suggestions, warnings) and renders the selected view.
-4. With a GitLab token, the frontend (standalone) or extension first calls `/api/resolve` to merge includes, then `/api/analyze`. The analyzer expands trigger targets per matrix entry. The frontend calls `/api/downstream` only when the user selects a specific target.
+4. With a GitLab token, the frontend (standalone) or extension first calls `/api/resolve` to merge includes, then `/api/analyze`. The analyzer expands trigger targets per matrix entry. The frontend calls `/api/downstream` the first time the user opens a target per analysis and caches the graph in a pipeline tab.
 
 ### Server mode (`glvis`)
 
@@ -190,7 +190,7 @@ If you add `default:` support, parse it in `parser.go`, add a field to `parsedCI
 - Both views share the same layout algorithm (stage columns) and `computeAncestors` BFS logic (each file has its own copy since edge IDs differ).
 - The right panel (`JobDetails.tsx`) renders each `downstream_targets` entry as a navigation button or a resolution diagnostic.
 - View mode state lives in `App.tsx` as `viewMode: "pipeline" | "artifacts"`.
-- Downstream pipeline navigation state lives in `App.tsx` as `downstreamNav: { jobName, pipeline } | null`. When set, `activePipeline` switches to the downstream pipeline and a breadcrumb appears in the toolbar. All views and stats operate on `activePipeline`.
+- Pipeline tabs live in `App.tsx`. A downstream tab is keyed by project and branch (or the local include path), holds its loaded graph, and preserves its selected job while inactive. A new analysis resets the tabs.
 
 ### Handle IDs (React Flow)
 
@@ -265,9 +265,9 @@ includes via CI Lint, then analyzes the downstream configuration.
 |---|---|---|---|
 | ext → web | `yaml` | `{ data, branch?, useGitlab? }` | file opened or saved |
 | ext → web | `pipeline` | `Pipeline` | analysis complete |
-| ext → web | `downstream-pipeline` | `{ requestId, jobName, pipeline?, error? }` | downstream request completed |
+| ext → web | `downstream-pipeline` | `{ requestId, pipeline?, error? }` | downstream request completed |
 | ext → web | `error` | `string` | analysis or resolution failed |
 | web → ext | `ready` | - | webview loaded |
-| web → ext | `view-downstream` | `{ requestId, jobName, payload: { trigger, variables } }` | user selected a target |
+| web → ext | `view-downstream` | `{ requestId, payload: { trigger, variables } }` | user opened a target not yet cached |
 | web → ext | `analyze` | `PipelineInput` | user clicked Analyze |
 | web → ext | `analyze-with-gitlab` | `PipelineInput` | user clicked Analyze with GitLab |
