@@ -37,6 +37,26 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Message }
 
+func ProjectWebURL(instance, project string) string {
+	base, err := url.Parse(instance)
+	if err != nil || !(base.Scheme == "http" || base.Scheme == "https") || base.Hostname() == "" || base.User != nil || strings.Contains(project, `\`) {
+		return ""
+	}
+	segments := strings.Split(project, "/")
+	if len(segments) < 2 {
+		return ""
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return ""
+		}
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/" + project
+	base.RawPath, base.RawQuery, base.Fragment = "", "", ""
+	base.ForceQuery = false
+	return base.String()
+}
+
 // LintResult mirrors the GitLab CI lint API response.
 type LintResult struct {
 	Valid      bool     `json:"valid"`
@@ -44,6 +64,8 @@ type LintResult struct {
 	Warnings   []string `json:"warnings"`
 	MergedYAML string   `json:"merged_yaml"`
 }
+
+const lintWorkflowBlocked = "The pipeline did not run. Review the workflow:rules configuration for the pipeline."
 
 func (c Config) httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
@@ -99,6 +121,10 @@ func (c Config) Lint(ctx context.Context, content, project, ref string) (LintRes
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return LintResult{}, err
 	}
+	if project != "" && !result.Valid && strings.TrimSpace(result.MergedYAML) != "" &&
+		len(result.Errors) == 1 && strings.TrimSpace(result.Errors[0]) == lintWorkflowBlocked {
+		return result, nil
+	}
 	if !result.Valid && len(result.Errors) > 0 {
 		return result, &APIError{Message: "GitLab validation errors:\n" + strings.Join(result.Errors, "\n")}
 	}
@@ -133,6 +159,37 @@ func (c Config) FetchRawFile(ctx context.Context, project, filePath, ref string)
 		return "", err
 	}
 	return string(data), nil
+}
+
+func (c Config) DefaultBranch(ctx context.Context, project string) (string, error) {
+	if !c.Configured() {
+		return "", &APIError{Message: "no GitLab token configured; run `glvis login`"}
+	}
+	apiURL := fmt.Sprintf("%s/api/v4/projects/%s", c.URL, url.PathEscape(project))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("PRIVATE-TOKEN", c.Token)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", &APIError{Message: fmt.Sprintf("failed to reach GitLab at %s: %v", c.URL, err)}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", &APIError{Status: resp.StatusCode, Message: fmt.Sprintf("failed to read project %q (HTTP %d)", project, resp.StatusCode)}
+	}
+	var metadata struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&metadata); err != nil {
+		return "", err
+	}
+	if metadata.DefaultBranch == "" {
+		return "", &APIError{Status: http.StatusNotFound, Message: fmt.Sprintf("no default branch found for project %q", project)}
+	}
+	return metadata.DefaultBranch, nil
 }
 
 // ValidateToken checks the token against GET /api/v4/user and returns the

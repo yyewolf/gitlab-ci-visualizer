@@ -43,9 +43,10 @@ type initialResponse struct {
 	// GitLabAvailable is true when the server can resolve includes/downstream:
 	// a token is configured and the repo maps to a detectable project. The
 	// frontend uses this to default to GitLab-resolved analysis.
-	GitLabAvailable bool   `json:"gitlab_available"`
-	GitLabInstance  string `json:"gitlab_instance,omitempty"`
-	GitLabProject   string `json:"gitlab_project,omitempty"`
+	GitLabAvailable  bool   `json:"gitlab_available"`
+	GitLabInstance   string `json:"gitlab_instance,omitempty"`
+	GitLabProject    string `json:"gitlab_project,omitempty"`
+	GitLabProjectURL string `json:"gitlab_project_url,omitempty"`
 }
 
 // Serve binds a listener and runs the HTTP server until ctx is cancelled.
@@ -66,6 +67,12 @@ func Serve(ctx context.Context, opts Options, started func(url string)) error {
 	mux.HandleFunc("/api/initial", handleInitial(opts))
 	mux.HandleFunc("/api/resolve", handleResolve(opts))
 	mux.HandleFunc("/api/downstream", handleDownstream(opts))
+	mux.HandleFunc("/api/runs/list", handleListRuns(opts))
+	mux.HandleFunc("/api/runs/graph", handleRunGraph(opts))
+	mux.HandleFunc("/api/runs/trace", handleJobTrace(opts))
+	mux.HandleFunc("/api/runs/artifacts", handleArtifacts(opts))
+	mux.HandleFunc("/api/runs/artifact-preview", handleArtifactPreview(opts))
+	mux.HandleFunc("/api/runs/artifact-download", handleArtifactDownload(opts))
 	mux.HandleFunc("/api/watch", handleWatch(opts))
 
 	// Sample YAML files.
@@ -142,10 +149,11 @@ func handleInitial(opts Options) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 
 		resp := initialResponse{
-			File:            opts.File,
-			Branch:          currentBranch(),
-			GitLabAvailable: opts.GitLab.Configured() && project != "",
-			GitLabProject:   project,
+			File:             opts.File,
+			Branch:           currentBranch(),
+			GitLabAvailable:  opts.GitLab.Configured() && project != "",
+			GitLabProject:    project,
+			GitLabProjectURL: gitlab.ProjectWebURL(opts.GitLab.URL, project),
 		}
 		if resp.GitLabAvailable {
 			resp.GitLabInstance = opts.GitLab.URL

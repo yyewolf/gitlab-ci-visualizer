@@ -1,4 +1,5 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import PopupWindow from "./PopupWindow";
 import type { ConditionState } from "../types";
 
 interface Props {
@@ -9,6 +10,8 @@ interface Props {
   gitlabMode?: boolean;
   loading: boolean;
   suggestedBranches?: string[];
+  suggestedVariables?: string[];
+  variableDefaults?: Record<string, string>;
 }
 
 const DEFAULT_BRANCHES = ["main", "master", "develop", "alpha", "staging", "production"];
@@ -24,15 +27,16 @@ const PIPELINE_SOURCES = [
   { value: "parent_pipeline", label: "Parent pipeline" },
 ];
 
-export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, suggestedBranches }: Props) {
+export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, suggestedBranches, suggestedVariables = [], variableDefaults = {} }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<{ name: string; value: string } | null>(null);
 
   function set(patch: Partial<ConditionState>) {
     onChange({ ...state, ...patch });
   }
 
-  function addVar() {
-    set({ extraVars: [...state.extraVars, { key: "", value: "" }] });
+  function addVar(key = "", value = "") {
+    set({ extraVars: [...state.extraVars, { key, value }] });
   }
 
   function updateVar(i: number, field: "key" | "value", val: string) {
@@ -61,12 +65,12 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
   }
 
   return (
-    <aside className="w-64 h-full flex-shrink-0 bg-zinc-900 border-r border-zinc-800 flex flex-col overflow-hidden">
+    <aside className="w-full h-full bg-zinc-900 border-r border-zinc-800 flex flex-col overflow-hidden">
       <div className="px-4 py-3 border-b border-zinc-800">
         <h1 className="text-sm font-semibold text-zinc-100">GitLab CI Visualizer</h1>
       </div>
 
-      <div className="overflow-y-auto flex-1 p-4 space-y-5 text-xs">
+      <div className="overflow-auto flex-1 p-4 space-y-5 text-xs">
         {/* YAML source */}
         <div>
           <Label>YAML source</Label>
@@ -89,7 +93,8 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
             <input ref={fileRef} type="file" accept=".yaml,.yml" className="hidden" onChange={loadFile} />
           </div>
           <textarea
-            className="w-full h-24 bg-zinc-800 text-zinc-300 border border-zinc-700 rounded px-2 py-1.5 text-[10px] font-mono resize-none focus:outline-none focus:border-zinc-500"
+            className="w-full h-24 bg-zinc-800 text-zinc-300 border border-zinc-700 rounded px-2 py-1.5 text-[10px] font-mono resize-none overflow-auto focus:outline-none focus:border-zinc-500"
+            wrap="off"
             placeholder="Paste GitLab CI YAML here…"
             value={state.yaml}
             onChange={(e) => set({ yaml: e.target.value })}
@@ -168,33 +173,77 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <Label>Variables</Label>
-            <button onClick={addVar} className="text-zinc-500 hover:text-zinc-300 transition-colors text-base leading-none">
+            <button onClick={() => addVar()} aria-label="Add variable override" className="text-zinc-500 hover:text-zinc-300 transition-colors text-base leading-none">
               +
             </button>
           </div>
-          <div className="space-y-1">
+          <p className="mb-2 text-zinc-400">Only overrides are sent to the analyzer. An empty override is intentional.</p>
+          <div className="space-y-1 pb-1">
             {state.extraVars.map((v, i) => (
               <div key={i} className="flex gap-1 items-center">
                 <input
                   className={`${input} flex-1 min-w-0`}
+                  aria-label="Override variable name"
                   placeholder="KEY"
                   value={v.key}
                   onChange={(e) => updateVar(i, "key", e.target.value)}
                 />
-                <input
+                {/[\r\n]/.test(v.value) ? (
+                  <textarea
+                    className={`${input} flex-1 min-w-0`}
+                    aria-label={`Override value for ${v.key || "new variable"}`}
+                    rows={2}
+                    value={v.value}
+                    onChange={(e) => updateVar(i, "value", e.target.value)}
+                  />
+                ) : <input
                   className={`${input} flex-1 min-w-0`}
+                  aria-label={`Override value for ${v.key || "new variable"}`}
                   placeholder="value"
                   value={v.value}
                   onChange={(e) => updateVar(i, "value", e.target.value)}
-                />
+                />}
                 <button
                   onClick={() => removeVar(i)}
+                  aria-label={`Remove override for ${v.key || "new variable"}`}
                   className="text-zinc-600 hover:text-zinc-400 flex-shrink-0"
                 >
                   ×
                 </button>
               </div>
             ))}
+            {Array.from(new Set([...Object.keys(variableDefaults), ...suggestedVariables]))
+              .sort()
+              .filter((key) => !state.extraVars.some((variable) => variable.key === key))
+              .map((key) => {
+                const hasDefault = Object.prototype.hasOwnProperty.call(variableDefaults, key);
+                const value = hasDefault ? variableDefaults[key] : undefined;
+                return (
+                  <div key={key} className="min-w-max flex items-center gap-2 border-b border-zinc-800 py-1">
+                    <code className="text-zinc-200">{key}</code>
+                    {value !== undefined && /[\r\n]/.test(value) ? (
+                      <button
+                        type="button"
+                        aria-label={`Preview file content for ${key}`}
+                        title="Preview multiline content"
+                        onClick={() => setPreview({ name: key, value })}
+                        className="rounded p-1 text-sky-400 hover:bg-zinc-800 hover:text-sky-300"
+                      >
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                          <path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" strokeLinejoin="round" strokeLinecap="round" />
+                        </svg>
+                      </button>
+                    ) : (
+                      <span className="whitespace-nowrap text-zinc-400">{value === "" ? '""' : value ?? "Not available"}</span>
+                    )}
+                    <button
+                      onClick={() => addVar(key, value ?? "")}
+                      aria-label={`Override ${key}`}
+                      className="ml-auto px-1 text-sky-400 hover:text-sky-300"
+                    >Override</button>
+                  </div>
+                );
+              })}
           </div>
         </div>
       </div>
@@ -214,6 +263,10 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
           </p>
         )}
       </div>
+
+      <PopupWindow open={preview !== null} title={preview?.name ?? ""} width={672} height={400} onClose={() => setPreview(null)}>
+        <pre className="min-h-0 flex-1 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview?.value}</pre>
+      </PopupWindow>
     </aside>
   );
 }

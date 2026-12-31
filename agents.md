@@ -58,7 +58,8 @@ samples/
 1. User sets conditions (branch, pipeline source, variables) → frontend sends `PipelineInput` JSON to `POST /api/analyze`.
 2. Server: `parser.go` unmarshals YAML and resolves `extends`, `pipeline.go` resolves jobs, evaluates rules, computes dependency edges, artifact edges, and extracts trigger info, emits `Output` JSON.
 3. Frontend receives `Output` (stages, jobs, edges, artifact_edges, suggestions, warnings) and renders the selected view.
-4. With a GitLab token, the frontend (standalone) or extension first calls `/api/resolve` to merge includes, then `/api/analyze`, then `/api/downstream` per trigger job to get each downstream pipeline (already analyzed).
+4. With a GitLab token, the frontend (standalone) or extension first calls `/api/resolve` to merge includes, then `/api/analyze`. The analyzer expands trigger targets per matrix entry. The frontend calls `/api/downstream` the first time the user opens a target per analysis and caches the graph in a pipeline tab.
+   GitLab CI Lint may return merged YAML even when `workflow:rules` blocks its simulated push. Keep that YAML if the workflow rejection is the only error; use the UI's selected source for local job-rule evaluation.
 
 ### Server mode (`glvis`)
 
@@ -68,6 +69,11 @@ The binary embeds `web/dist` and `samples` at compile time. Running `glvis` (or 
 - `POST /api/analyze` - analysis endpoint
 - `POST /api/resolve` - include resolution via the GitLab CI lint API
 - `POST /api/downstream` - resolve + analyze a trigger's downstream pipeline
+- `POST /api/runs/list` - find actual runs for a branch, including its merge request runs
+- `POST /api/runs/graph` - read recorded jobs and bridges by numeric project and pipeline ID
+- `POST /api/runs/trace` - read a bounded, non-cached job log on demand by project and job ID
+- `POST /api/runs/artifacts` and `POST /api/runs/artifact-preview` - list a run job's artifact directory and preview UTF-8 text
+- `GET /api/runs/artifact-download` - stream a single artifact or the ZIP as an attachment
 - `GET /samples/*` - embedded sample YAML files
 
 The frontend calls `/api/analyze` in both dev (Vite proxies it) and production. The VSCode extension spawns this server and calls the same endpoints over HTTP.
@@ -188,9 +194,15 @@ If you add `default:` support, parse it in `parser.go`, add a field to `parsedCI
 - `PipelineGraph.tsx` uses `JobNode` (type `"job"`). Edges are `"needs"` (blue, solid) or `"stage"` (gray, dashed). The `"Show stage edges"` toggle hides stage edges from rendering but still uses them for ancestor BFS.
 - `ArtifactFlowView.tsx` uses `ArtifactJobNode` (type `"artifactJob"`). Edges are amber/gold, all sourced from `pipeline.artifact_edges`. Jobs not in the artifact flow (neither producer nor consumer) are dimmed. Hovering traces the upstream artifact chain.
 - Both views share the same layout algorithm (stage columns) and `computeAncestors` BFS logic (each file has its own copy since edge IDs differ).
-- The right panel (`JobDetails.tsx`) is shared across all views. It receives `downstreamPipeline: boolean` and `onViewDownstream` props to control the downstream navigation button on trigger jobs.
+- The right panel (`JobDetails.tsx`) renders each `downstream_targets` entry as a navigation button or a resolution diagnostic.
 - View mode state lives in `App.tsx` as `viewMode: "pipeline" | "artifacts"`.
-- Downstream pipeline navigation state lives in `App.tsx` as `downstreamNav: { jobName, pipeline } | null`. When set, `activePipeline` switches to the downstream pipeline and a breadcrumb appears in the toolbar. All views and stats operate on `activePipeline`.
+- Pipeline tabs live in `App.tsx`. Preview targets are keyed by project and branch (or local include path); execution tabs are keyed by project and pipeline ID. Reanalyzing a preview clears preview tabs only. Refreshing a run updates that run's tab without clearing the others.
+- A tab remembers its viewport separately for each graph view, and reordering does not change tab identity. Preview trigger cards can override only the branch; a project resolution error still blocks navigation.
+- Closing a run or downstream tab removes its tab-local view state and logs. The main Configuration Preview stays available.
+- Run ancestry outlives individual tabs: a downstream tab can reopen the recorded parent run by project ID and pipeline ID.
+- Tab activation aligns the sidebar mode with the selected view. Artifact and log highlighting renders text nodes only; log copy and save use the plain trace.
+- File, artifact, and log popups use `PopupWindow` for movement and resizing. The sidebar uses the project URL from the active graph or the checkout's initial context.
+- Log popups are non-modal and keyed by tab and job. Opening an existing log restores it; changing tabs preserves window state, and clicking the graph background minimizes that tab's logs.
 
 ### Handle IDs (React Flow)
 
@@ -211,20 +223,15 @@ React Flow silently drops edges where the handle type (`source`/`target`) doesn'
 
 ## VSCode extension - downstream pipeline resolution
 
-After every successful analysis (`analyze` or `analyze-with-gitlab`), `resolveDownstreamPipelines` runs asynchronously for each enabled job that has a `trigger` field:
+The analyzer returns `downstream_targets` for each trigger. Multi-project targets
+expand YAML variables, then job variables, then matrix values, with explicit
+analysis overrides taking precedence. Unresolved targets carry a diagnostic.
 
-**Parent-child (`trigger.include`):**
-1. Read the file from the workspace filesystem using `fs.readFileSync`.
-2. Run `runAnalysis` with the file content and `CI_PIPELINE_SOURCE=parent_pipeline`.
-3. Send `{ type: "downstream-pipeline", jobName, pipeline }` to the webview.
-
-**Multi-project (`trigger.project`) - requires a GitLab token:**
-1. `GET /api/v4/projects/{project}/repository/files/.gitlab-ci.yml/raw?ref={branch}` - fetch the raw YAML.
-2. `POST /api/v4/projects/{project}/ci/lint { content, dry_run: true, ref }` - resolve includes server-side, get `merged_yaml`. Falls back to raw YAML if the lint call fails.
-3. Run `runAnalysis` with the merged YAML and `CI_PIPELINE_SOURCE=pipeline`.
-4. Send `{ type: "downstream-pipeline", jobName, pipeline }` to the webview.
-
-The frontend stores received pipelines in `downstreamPipelines: Record<string, Pipeline>`. When all are populated, trigger jobs show a **View downstream pipeline →** button in `JobDetails`.
+When a user selects a target, the extension forwards `view-downstream` to
+`/api/downstream` and returns the pipeline or error. The server reads local
+child YAML directly. For a multi-project target, it fetches the YAML at the
+resolved branch (or the target project's default branch), attempts to resolve
+includes via CI Lint, then analyzes the downstream configuration.
 
 ---
 
@@ -270,8 +277,11 @@ The frontend stores received pipelines in `downstreamPipelines: Record<string, P
 |---|---|---|---|
 | ext → web | `yaml` | `{ data, branch?, useGitlab? }` | file opened or saved |
 | ext → web | `pipeline` | `Pipeline` | analysis complete |
-| ext → web | `downstream-pipeline` | `{ jobName, pipeline }` | downstream resolved |
+| ext → web | `downstream-pipeline` | `{ requestId, pipeline?, error? }` | downstream request completed |
 | ext → web | `error` | `string` | analysis or resolution failed |
 | web → ext | `ready` | - | webview loaded |
+| web → ext | `view-downstream` | `{ requestId, payload: { trigger, variables } }` | user opened a target not yet cached |
+| web → ext | `run-request` | `{ requestId, operation, payload }` | list runs or load a run graph |
+| ext → web | `run-response` | `{ requestId, data?, error? }` | run request completed |
 | web → ext | `analyze` | `PipelineInput` | user clicked Analyze |
 | web → ext | `analyze-with-gitlab` | `PipelineInput` | user clicked Analyze with GitLab |
