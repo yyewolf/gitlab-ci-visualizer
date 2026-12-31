@@ -1,6 +1,8 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as fs from "fs";
+import { Readable } from "stream";
+import { pipeline } from "stream/promises";
 import { spawn, execSync } from "child_process";
 
 export function activate(context: vscode.ExtensionContext) {
@@ -401,6 +403,7 @@ class PreviewPanel {
             });
             this.pendingYaml = undefined;
           }
+          void this.postProjectContext();
           break;
 
         case "analyze": {
@@ -437,8 +440,102 @@ class PreviewPanel {
           });
           break;
         }
+        case "run-request": {
+          const answer = (data: object) => this.panel.webview.postMessage({ type: "run-response", requestId: msg.requestId, ...data });
+          try {
+            if (msg.operation === "save-artifact") {
+              answer({ data: await this.saveArtifact(msg.payload) });
+              break;
+            }
+            if (msg.operation === "save-trace") {
+              const { filename, text } = msg.payload ?? {};
+              if (typeof filename !== "string" || !/^gitlab-job-\d+\.log$/.test(filename) || typeof text !== "string" || Buffer.byteLength(text) > (8 << 20) + 16) {
+                answer({ error: "Invalid log file" });
+                break;
+              }
+              const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+              const destination = await vscode.window.showSaveDialog({
+                ...(root ? { defaultUri: vscode.Uri.joinPath(root, filename) } : {}),
+                filters: { Log: ["log", "txt"] },
+              });
+              if (destination) await vscode.workspace.fs.writeFile(destination, Buffer.from(text, "utf8"));
+              answer({ data: !!destination });
+              break;
+            }
+            if (!["list", "graph", "trace", "artifacts", "artifact-preview"].includes(msg.operation)) break;
+            const base = await this.getServer();
+            const response = await fetch(`${base}/api/runs/${msg.operation}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(msg.payload),
+            });
+            if (!response.ok) answer({ error: (await response.text()).trim() });
+            else answer({ data: await response.json() });
+          } catch (error) {
+            answer({ error: String(error) });
+          }
+          break;
+        }
       }
     });
+  }
+
+  private async postProjectContext(): Promise<void> {
+    try {
+      const response = await fetch(`${await this.getServer()}/api/initial`);
+      if (!response.ok) return;
+      const data = await response.json() as { gitlab_project?: string; gitlab_project_url?: string };
+      this.panel.webview.postMessage({
+        type: "project-context",
+        gitlab_project: data.gitlab_project,
+        gitlab_project_url: data.gitlab_project_url,
+      });
+    } catch {
+      return;
+    }
+  }
+
+  private async saveArtifact(payload: { filename: string; project_id: number; job_id: number; path: string }): Promise<boolean> {
+    if (!payload || typeof payload.filename !== "string" || !Number.isSafeInteger(payload.project_id)
+      || payload.project_id <= 0 || !Number.isSafeInteger(payload.job_id) || payload.job_id <= 0
+      || typeof payload.path !== "string" || payload.path.length > 4096) {
+      throw new Error("Invalid artifact download");
+    }
+    const safeName = payload.filename.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 200);
+    const filename = safeName && safeName !== "." && safeName !== ".." ? safeName : `gitlab-artifact-${payload.job_id}`;
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const destination = await vscode.window.showSaveDialog({ ...(root ? { defaultUri: vscode.Uri.joinPath(root, filename) } : {}) });
+    if (!destination) return false;
+    if (destination.scheme !== "file") throw new Error("Choose a filesystem location or download directly from GitLab");
+    const query = new URLSearchParams({
+      project_id: String(payload.project_id), job_id: String(payload.job_id), path: payload.path,
+    });
+    const base = await this.getServer();
+    const response = await fetch(`${base}/api/runs/artifact-download?${query}`);
+    if (!response.ok || !response.body) throw new Error((await response.text()).trim() || "Could not download the artifact");
+    const temp = await fs.promises.mkdtemp(path.join(path.dirname(destination.fsPath), ".glvis-artifact-"));
+    const target = path.join(temp, "download");
+    try {
+      const body = response.body;
+      async function* chunks() {
+        const reader = body.getReader();
+        try {
+          for (;;) {
+            const next = await reader.read();
+            if (next.done) break;
+            yield next.value;
+          }
+        } finally {
+          await reader.cancel();
+          reader.releaseLock();
+        }
+      }
+      await pipeline(Readable.from(chunks()), fs.createWriteStream(target, { mode: 0o600 }));
+      await fs.promises.rename(target, destination.fsPath);
+      return true;
+    } finally {
+      await fs.promises.rm(temp, { recursive: true, force: true });
+    }
   }
 
   // Resolves include: directives by asking the local glvis server (which calls

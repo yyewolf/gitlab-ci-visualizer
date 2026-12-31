@@ -1,9 +1,13 @@
 import { useState, useCallback, useEffect, useRef } from "react";
-import type { Pipeline, Job, ConditionState, DownstreamTarget, PipelineInput } from "./types";
+import type { Viewport } from "@xyflow/react";
+import type { Pipeline, Job, JobTrace, ConditionState, DownstreamTarget, PipelineInput, PipelineRun } from "./types";
 import ConditionPanel from "./components/ConditionPanel";
 import PipelineGraph from "./components/PipelineGraph";
 import ArtifactFlowView from "./components/ArtifactFlowView";
 import JobDetails from "./components/JobDetails";
+import RunPanel from "./components/RunPanel";
+import JobLogDialog, { type LogState } from "./components/JobLogDialog";
+import ArtifactBrowser, { type ArtifactJob } from "./components/ArtifactBrowser";
 
 interface PipelineTab {
   id: string;
@@ -16,12 +20,37 @@ interface PipelineTab {
 interface DownstreamRequest {
   requestId: number;
   fromTab: string;
-  jobName: string;
+  jobName?: string;
   tab: Omit<PipelineTab, "pipeline">;
+}
+
+type RunReference = Pick<PipelineRun, "id" | "project_id" | "project">;
+
+interface LogWindow {
+  key: string;
+  tabId: string;
+  requestId: number;
+  minimized: boolean;
+  offset: number;
+  log: LogState;
 }
 
 const MAIN_TAB = "main";
 const EMPTY_PIPELINE: Pipeline = { stages: [], jobs: [], edges: [] };
+
+function tabSelection(tabId: string): { tabId: string; mode: "preview" | "run" } {
+  return { tabId, mode: tabId.startsWith("run:") ? "run" : "preview" };
+}
+
+function runTab(run: RunReference): Omit<PipelineTab, "pipeline"> {
+  const path = run.project || `Project ${run.project_id}`;
+  return {
+    id: `run:${run.project_id}:${run.id}`,
+    name: path.split("/").pop() || path,
+    path,
+    branch: `#${run.id}`,
+  };
+}
 
 // Ensure every array field on a Job is really an array so components can call .map/.length safely.
 function normalizeJob(job: Job): Job {
@@ -65,6 +94,35 @@ const vscodeApi = (() => {
   }
 })();
 
+let sequence = 0;
+async function requestRun<Result>(operation: "list" | "graph" | "trace" | "save-trace" | "artifacts" | "artifact-preview" | "save-artifact", payload: object): Promise<Result> {
+  if (!vscodeApi) {
+    const response = await fetch(`/api/runs/${operation}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()).trim());
+    return response.json();
+  }
+  return new Promise<Result>((resolve, reject) => {
+    const requestId = ++sequence;
+    const timeout = window.setTimeout(() => {
+      window.removeEventListener("message", receive);
+      reject(new Error("Timed out waiting for the GitLab operation"));
+    }, operation === "save-artifact" ? 16 * 60000 : 60000);
+    function receive(event: MessageEvent) {
+      const message = event.data;
+      if (message?.type !== "run-response" || message.requestId !== requestId) return;
+      window.clearTimeout(timeout);
+      window.removeEventListener("message", receive);
+      if (message.error) reject(new Error(message.error));
+      else resolve(message.data);
+    }
+    window.addEventListener("message", receive);
+    vscodeApi.postMessage({ type: "run-request", requestId, operation, payload });
+  });
+}
+
 const DEFAULT_STATE: ConditionState = {
   yaml: "",
   pipelineSource: "push",
@@ -76,6 +134,12 @@ const DEFAULT_STATE: ConditionState = {
 export default function App() {
   const [conditions, setConditions] = useState<ConditionState>(DEFAULT_STATE);
   const [pipeline, setPipeline] = useState<Pipeline>(EMPTY_PIPELINE);
+  const [originProject, setOriginProject] = useState<{ name: string; url: string } | null>(null);
+  const [{ tabId: activeTabId, mode: analysisMode }, setSelection] = useState(() => tabSelection(MAIN_TAB));
+  const [jobLogs, setJobLogs] = useState<LogWindow[]>([]);
+  const [artifactJob, setArtifactJob] = useState<ArtifactJob | null>(null);
+  const logSequence = useRef(0);
+  const openLogKeys = useRef(new Set<string>());
   const [selectedJobs, setSelectedJobs] = useState<Record<string, Job | null>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,23 +150,46 @@ export default function App() {
   // Live-regen on file save will re-use this mode automatically.
   const [gitlabMode, setGitlabMode] = useState(false);
   const [downstreamTabs, setDownstreamTabs] = useState<PipelineTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState(MAIN_TAB);
+  const [runParents, setRunParents] = useState<Record<string, RunReference>>({});
+  const [tabOrder, setTabOrder] = useState<string[]>([]);
+  const draggingTab = useRef<string | null>(null);
+  const viewports = useRef(new Map<string, Partial<Record<"pipeline" | "artifacts", Viewport>>>());
+  const [branchOverrides, setBranchOverrides] = useState<Record<string, Record<number, string>>>({});
   const pipelineTablist = useRef<HTMLDivElement>(null);
   const selectedJob = selectedJobs[activeTabId] ?? null;
   const activeTab = downstreamTabs.find((tab) => tab.id === activeTabId);
   const [downstreamLoading, setDownstreamLoading] = useState(false);
-  const [downstreamError, setDownstreamError] = useState<{ tabId: string; jobName: string; message: string } | null>(null);
+  const [downstreamError, setDownstreamError] = useState<{ tabId: string; jobName?: string; message: string } | null>(null);
   const requestCounter = useRef(0);
   const downstreamRequest = useRef<DownstreamRequest | null>(null);
   const analysisVariables = useRef<Record<string, string>>({});
 
-  const resetTabs = useCallback(() => {
-    downstreamRequest.current = null;
-    setDownstreamLoading(false);
-    setDownstreamError(null);
-    setDownstreamTabs([]);
-    setActiveTabId(MAIN_TAB);
-    setSelectedJobs({});
+  const activateTab = useCallback((id: string) => setSelection(tabSelection(id)), []);
+
+  const resetPreviewTabs = useCallback(() => {
+    if (downstreamRequest.current && !downstreamRequest.current.tab.id.startsWith("run:")) {
+      downstreamRequest.current = null;
+      setDownstreamLoading(false);
+    }
+    setDownstreamError((error) => error?.tabId.startsWith("run:") ? error : null);
+    setDownstreamTabs((tabs) => tabs.filter((tab) => tab.id.startsWith("run:")));
+    setTabOrder((ids) => ids.filter((id) => id === MAIN_TAB || id.startsWith("run:")));
+    activateTab(MAIN_TAB);
+    setSelectedJobs((jobs) => Object.fromEntries(Object.entries(jobs).filter(([id]) => id.startsWith("run:"))));
+    setBranchOverrides({});
+    for (const id of viewports.current.keys()) {
+      if (id !== MAIN_TAB && !id.startsWith("run:")) viewports.current.delete(id);
+    }
+  }, [activateTab]);
+
+  const showRun = useCallback((graph: Pipeline) => {
+    if (!graph.run) return;
+    const tab = { ...runTab(graph.run), pipeline: normalizePipeline(graph) };
+    setDownstreamTabs((tabs) => tabs.some(({ id }) => id === tab.id)
+      ? tabs.map((item) => item.id === tab.id ? tab : item)
+      : [...tabs, tab]);
+    setSelectedJobs((jobs) => ({ ...jobs, [tab.id]: tab.pipeline.jobs.find((job) => job.name === jobs[tab.id]?.name) ?? null }));
+    setSelection((current) => current.mode === "run" ? tabSelection(tab.id) : current);
   }, []);
 
   const finishDownstream = useCallback((result: { requestId: number; pipeline?: Pipeline; error?: string }) => {
@@ -111,13 +198,38 @@ export default function App() {
     downstreamRequest.current = null;
     setDownstreamLoading(false);
     if (!result.pipeline || result.error) {
-      setDownstreamError({ tabId: request.fromTab, jobName: request.jobName, message: result.error || "Could not load downstream pipeline" });
+      setDownstreamError({ tabId: request.fromTab, jobName: request.jobName, message: result.error || "Could not load the pipeline" });
       return;
     }
     const tab = { ...request.tab, pipeline: normalizePipeline(result.pipeline) };
-    setDownstreamTabs((tabs) => [...tabs, tab]);
-    setActiveTabId((current) => current === request.fromTab ? tab.id : current);
+    setDownstreamTabs((tabs) => tabs.some(({ id }) => id === tab.id) ? tabs : [...tabs, tab]);
+    setSelection((current) => current.tabId === request.fromTab && current.mode === tabSelection(request.fromTab).mode
+      ? tabSelection(tab.id) : current);
   }, []);
+
+  const loadRelatedRun = useCallback(async (run: RunReference, requestId: number) => {
+    try {
+      const graph = await requestRun<Pipeline>("graph", { project_id: run.project_id, pipeline_id: run.id });
+      finishDownstream({ requestId, pipeline: graph, error: graph.error });
+    } catch (error) {
+      finishDownstream({ requestId, error: error instanceof Error ? error.message : String(error) });
+    }
+  }, [finishDownstream]);
+
+  const openParentRun = useCallback((childId: string, parent: RunReference) => {
+    const tab = runTab(parent);
+    if (downstreamTabs.some(({ id }) => id === tab.id)) {
+      activateTab(tab.id);
+      return;
+    }
+    if (downstreamRequest.current) return;
+    const requestId = ++requestCounter.current;
+    downstreamRequest.current = { requestId, fromTab: childId, tab };
+    activateTab(childId);
+    setDownstreamLoading(true);
+    setDownstreamError(null);
+    void loadRelatedRun(parent, requestId);
+  }, [activateTab, downstreamTabs, loadRelatedRun]);
 
   // VSCode extension integration: listen for messages from the extension host.
   // Also used by the extension to deliver analysis results.
@@ -134,6 +246,10 @@ export default function App() {
         setError(msg.data);
         setPipeline(EMPTY_PIPELINE);
         setLoading(false);
+      } else if (msg?.type === "project-context") {
+        if (msg.gitlab_project && msg.gitlab_project_url) {
+          setOriginProject({ name: msg.gitlab_project, url: msg.gitlab_project_url });
+        }
       } else if (msg?.type === "yaml") {
         setConditions((c) => ({ ...c, yaml: msg.data, ...(msg.branch ? { branch: msg.branch } : {}) }));
         if (msg.useGitlab !== undefined) {
@@ -158,7 +274,11 @@ export default function App() {
         yaml?: string;
         branch?: string;
         gitlab_available?: boolean;
+        gitlab_project?: string;
+        gitlab_project_url?: string;
       };
+      setOriginProject(data.gitlab_project && data.gitlab_project_url
+        ? { name: data.gitlab_project, url: data.gitlab_project_url } : null);
       if (!data.yaml) return;
       setConditions((c) => ({
         ...c,
@@ -202,17 +322,23 @@ export default function App() {
   }, []);
 
   const onViewDownstream = useCallback(async (target: DownstreamTarget) => {
-    if (!selectedJob || loading) return;
+    if (!selectedJob || (!activeTab?.pipeline.run && loading)) return;
     const { project, branch, include } = target.trigger;
+    const run = target.run;
     const path = project || include || selectedJob.name;
-    const tab = {
+    const tab = run ? runTab(run) : {
       id: JSON.stringify([project ?? "", branch ?? "", include ?? ""]),
       name: project?.split("/").pop() || path,
       path,
       branch: project ? branch || "Default branch" : undefined,
     };
+    const parent = activeTab?.pipeline.run;
+    if (run && parent && tab.id !== activeTabId) {
+      const { id, project_id, project } = parent;
+      setRunParents((parents) => ({ ...parents, [tab.id]: { id, project_id, project } }));
+    }
     if (downstreamTabs.some(({ id }) => id === tab.id)) {
-      setActiveTabId(tab.id);
+      activateTab(tab.id);
       return;
     }
     if (downstreamRequest.current) return;
@@ -221,6 +347,10 @@ export default function App() {
     const payload = { trigger: target.trigger, variables: analysisVariables.current };
     setDownstreamLoading(true);
     setDownstreamError(null);
+    if (run) {
+      await loadRelatedRun(run, requestId);
+      return;
+    }
     if (vscodeApi) {
       vscodeApi.postMessage({ type: "view-downstream", requestId, payload });
       return;
@@ -240,9 +370,10 @@ export default function App() {
     } catch (error) {
       finishDownstream({ requestId, error: String(error) });
     }
-  }, [activeTabId, downstreamTabs, finishDownstream, loading, selectedJob]);
+  }, [activeTab, activeTabId, activateTab, downstreamTabs, finishDownstream, loadRelatedRun, loading, selectedJob]);
 
   const selectJob = useCallback((job: Job | null) => {
+    if (job) setSidebarOpen(true);
     setSelectedJobs((selections) => ({ ...selections, [activeTabId]: job }));
   }, [activeTabId]);
 
@@ -250,7 +381,7 @@ export default function App() {
     if (!conditions.yaml) return;
     setLoading(true);
     setError(null);
-    resetTabs();
+    resetPreviewTabs();
 
     const payload: PipelineInput = {
       yaml: conditions.yaml,
@@ -284,7 +415,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [conditions, buildVars, resetTabs]);
+  }, [conditions, buildVars, resetPreviewTabs]);
 
   // Sends the YAML to the extension host for GitLab-resolved analysis.
   // Only meaningful inside a VS Code webview; standalone mode falls back to local.
@@ -292,7 +423,7 @@ export default function App() {
     if (!conditions.yaml) return;
     setLoading(true);
     setError(null);
-    resetTabs();
+    resetPreviewTabs();
 
     const payload: PipelineInput = {
       yaml: conditions.yaml,
@@ -338,20 +469,21 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [conditions, buildVars, resetTabs]);
+  }, [conditions, buildVars, resetPreviewTabs]);
 
   const [pendingAnalyze, setPendingAnalyze] = useState(false);
 
   useEffect(() => {
     if (pendingAnalyze && conditions.yaml) {
       setPendingAnalyze(false);
+      if (analysisMode === "run") return;
       if (gitlabMode) {
         analyzeWithGitlab();
       } else {
         analyze();
       }
     }
-  }, [pendingAnalyze, conditions.yaml, analyze, analyzeWithGitlab, gitlabMode]);
+  }, [pendingAnalyze, conditions.yaml, analyze, analyzeWithGitlab, gitlabMode, analysisMode]);
 
   const [sidebarOpen, setSidebarOpen] = useState(!vscodeApi);
   const [sidebarWidth, setSidebarWidth] = useState(256);
@@ -359,8 +491,60 @@ export default function App() {
   const resizeSidebar = (width: number) => setSidebarWidth(Math.max(224, Math.min(800, window.innerWidth * 0.65, width)));
 
   const activePipeline = activeTab?.pipeline ?? pipeline;
-  const tabs = [{ id: MAIN_TAB, name: "Main pipeline", path: "Main pipeline", branch: undefined }, ...downstreamTabs];
+  const runtime = !!activePipeline.run;
+  const projectContext = activePipeline.run
+    ? (activePipeline.run.project_url ? { name: activePipeline.run.project || `Project ${activePipeline.run.project_id}`, url: activePipeline.run.project_url } : null)
+    : (activePipeline.project && activePipeline.project_url
+      ? { name: activePipeline.project, url: activePipeline.project_url } : originProject);
+  const graphMode = runtime ? "pipeline" : viewMode;
+  const initialViewport = viewports.current.get(activeTabId)?.[graphMode];
+  const rememberViewport = useCallback((viewport: Viewport) => {
+    viewports.current.set(activeTabId, { ...viewports.current.get(activeTabId), [graphMode]: viewport });
+  }, [activeTabId, graphMode]);
+  const rootTab = "Configuration Preview";
+  const tabsById = new Map([{ id: MAIN_TAB, name: rootTab, path: rootTab, branch: undefined }, ...downstreamTabs].map((tab) => [tab.id, tab]));
+  const tabs = Array.from(new Set([...tabOrder, ...tabsById.keys()])).flatMap((id) => {
+    const tab = tabsById.get(id);
+    return tab ? [tab] : [];
+  });
   const activeTabIndex = tabs.findIndex((tab) => tab.id === activeTabId);
+  const overrideScope = JSON.stringify([activeTabId, selectedJob?.name]);
+
+  function moveTab(sourceId: string, targetId: string) {
+    const ids = tabs.map(({ id }) => id);
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, sourceId);
+    setTabOrder(ids);
+  }
+
+  function closeTab(id: string) {
+    const index = tabs.findIndex((tab) => tab.id === id);
+    if (id === MAIN_TAB || index < 0) return;
+    const next = id === activeTabId ? (tabs[index + 1] ?? tabs[index - 1]).id : activeTabId;
+    if (downstreamRequest.current?.fromTab === id) {
+      downstreamRequest.current = null;
+      setDownstreamLoading(false);
+    }
+    if (draggingTab.current === id) draggingTab.current = null;
+    viewports.current.delete(id);
+    for (const key of openLogKeys.current) {
+      if (key.startsWith(`${id}/job:`)) openLogKeys.current.delete(key);
+    }
+    setDownstreamTabs((current) => current.filter((tab) => tab.id !== id));
+    setTabOrder((current) => current.filter((tabId) => tabId !== id));
+    setJobLogs((current) => current.filter((entry) => entry.tabId !== id));
+    setSelectedJobs((current) => Object.fromEntries(Object.entries(current).filter(([tabId]) => tabId !== id)));
+    setBranchOverrides((current) => Object.fromEntries(Object.entries(current).filter(([scope]) => JSON.parse(scope)[0] !== id)));
+    setDownstreamError((current) => current?.tabId === id ? null : current);
+    if (id === activeTabId) activateTab(next);
+    requestAnimationFrame(() => {
+      Array.from(pipelineTablist.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])
+        .find((button) => button.dataset.tabId === next)?.focus();
+    });
+  }
 
   useEffect(() => {
     pipelineTablist.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -369,12 +553,91 @@ export default function App() {
   const enabledCount = activePipeline.jobs.filter((j) => j.enabled).length;
   const totalCount = activePipeline.jobs.length;
 
+  const restoreLog = useCallback((key: string) => {
+    setJobLogs((logs) => {
+      const entry = logs.find((log) => log.key === key);
+      if (!entry || (!entry.minimized && logs[logs.length - 1] === entry)) return logs;
+      return [...logs.filter((log) => log.key !== key), { ...entry, minimized: false }];
+    });
+  }, []);
+
+  const minimizeLog = useCallback((key: string) => {
+    setJobLogs((logs) => logs.map((log) => log.key === key && !log.minimized ? { ...log, minimized: true } : log));
+  }, []);
+
+  const minimizeTabLogs = useCallback(() => {
+    setJobLogs((logs) => logs.some((log) => log.tabId === activeTabId && !log.minimized)
+      ? logs.map((log) => log.tabId === activeTabId && !log.minimized ? { ...log, minimized: true } : log)
+      : logs);
+  }, [activeTabId]);
+
+  const closeLog = useCallback((key: string) => {
+    openLogKeys.current.delete(key);
+    setJobLogs((logs) => logs.filter((log) => log.key !== key));
+  }, []);
+
+  const openJobLog = useCallback(async (job: Job) => {
+    const run = activePipeline.run;
+    if (!job.trace_job_id || !run) return;
+    const key = `${activeTabId}/job:${job.trace_job_id}`;
+    if (openLogKeys.current.has(key)) {
+      restoreLog(key);
+      return;
+    }
+    const requestId = ++logSequence.current;
+    openLogKeys.current.add(key);
+    const info = { title: job.name, filename: `gitlab-job-${job.trace_job_id}.log`, url: job.web_url };
+    setJobLogs((logs) => [...logs, {
+      key, requestId, tabId: activeTabId, minimized: false, log: info,
+      offset: (logs.filter((log) => log.tabId === activeTabId).length % 6) * 22,
+    }]);
+    function updateLog(log: LogState) {
+      setJobLogs((logs) => logs.map((entry) => entry.key === key && entry.requestId === requestId ? { ...entry, log } : entry));
+    }
+    try {
+      const trace = await requestRun<JobTrace>("trace", { project_id: run.project_id, job_id: job.trace_job_id });
+      updateLog({ ...info, ...trace });
+    } catch (error) {
+      updateLog({ ...info, error: error instanceof Error ? error.message : String(error) });
+    }
+  }, [activePipeline.run, activeTabId, restoreLog]);
+
+  const minimizedLogs = jobLogs.filter((log) => log.tabId === activeTabId && log.minimized);
+
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
       {/* Collapsible sidebar */}
       <div className="flex-shrink-0 overflow-hidden" style={{ width: sidebarOpen ? `min(${sidebarWidth}px, 65vw)` : 0 }}>
-        <div className="w-full h-full">
-          <ConditionPanel
+        <div className="flex h-full w-full flex-col">
+          {projectContext && (
+            <div className="shrink-0 border-b border-zinc-800 p-2 text-xs">
+              <p className="mb-0.5 text-zinc-400">GitLab project</p>
+              <a
+                href={projectContext.url}
+                target="_blank"
+                rel="noreferrer"
+                className="block break-all font-mono text-sky-400 hover:underline"
+              >{projectContext.name} ↗</a>
+            </div>
+          )}
+          <label className="shrink-0 border-b border-zinc-800 p-2 text-xs">
+            <span className="mb-1 block text-zinc-400">Analysis mode</span>
+            <select
+              value={analysisMode}
+              className="w-full rounded border border-zinc-700 bg-zinc-800 px-2 py-1"
+              onChange={(event) => {
+                const mode = event.target.value === "run" ? "run" : "preview";
+                setSelection((current) => ({ ...current, mode }));
+              }}
+            >
+              <option value="preview">Configuration Preview</option>
+              <option value="run">Pipeline Run</option>
+            </select>
+          </label>
+          <div className={analysisMode === "run" ? "min-h-0 overflow-auto" : "hidden"}>
+            <RunPanel initialBranch={conditions.branch} request={requestRun} onGraph={showRun} />
+          </div>
+          {analysisMode === "preview" && <div className="min-h-0 flex-1"><ConditionPanel
             state={conditions}
             onChange={setConditions}
             onAnalyze={analyze}
@@ -384,7 +647,24 @@ export default function App() {
             suggestedBranches={pipeline.suggested_branches}
             suggestedVariables={pipeline.suggested_variables}
             variableDefaults={pipeline.variable_defaults}
-          />
+          /></div>}
+          {selectedJob && (
+            <section aria-label="Selected job variables" className="max-h-[38%] shrink-0 overflow-auto border-t border-zinc-700 bg-zinc-900 p-3 text-xs">
+              <h2 className="mb-1 font-semibold">Job variables</h2>
+              <p className="mb-2 break-all text-zinc-400">{selectedJob.name}</p>
+              {Object.keys(selectedJob.resolved_variables ?? {}).length ? (
+                <dl className="space-y-1">
+                  {Object.entries(selectedJob.resolved_variables ?? {}).sort(([left], [right]) => left.localeCompare(right)).map(([key, value]) => (
+                    <div key={key} className="border-b border-zinc-800 pb-1">
+                      <dt className="break-all font-mono text-sky-300">{key}</dt>
+                      <dd className="whitespace-pre-wrap break-all font-mono text-zinc-200">{value === "" ? '""' : value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : <p className="text-zinc-400">No displayable variables.</p>}
+              <p className="mt-2 text-zinc-500">Configuration and available run metadata. Secret variables and tokens are not shown.</p>
+            </section>
+          )}
         </div>
       </div>
       {sidebarOpen && (
@@ -432,35 +712,105 @@ export default function App() {
           aria-label="Pipelines"
           className="flex shrink-0 items-stretch gap-1 overflow-x-auto border-b border-zinc-800 bg-zinc-900 px-2 pt-1"
           onKeyDown={(event) => {
+            if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
+            if (event.key === "Delete" && activeTabId !== MAIN_TAB) {
+              event.preventDefault();
+              closeTab(activeTabId);
+              return;
+            }
             const direction = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
             if (direction === 0 && event.key !== "Home" && event.key !== "End") return;
             event.preventDefault();
+            if (event.altKey && direction !== 0) {
+              const neighbor = tabs[activeTabIndex + direction];
+              if (neighbor) moveTab(activeTabId, neighbor.id);
+              return;
+            }
             const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (activeTabIndex + direction + tabs.length) % tabs.length;
-            setActiveTabId(tabs[index].id);
+            activateTab(tabs[index].id);
             event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[index]?.focus();
           }}
         >
-          {tabs.map((tab, index) => (
-            <button
-              key={tab.id}
-              id={`pipeline-tab-${index}`}
-              role="tab"
-              aria-selected={tab.id === activeTabId}
-              aria-controls="active-pipeline"
-              tabIndex={tab.id === activeTabId ? 0 : -1}
-              title={tab.branch ? `${tab.path} @ ${tab.branch}` : tab.path}
-              onClick={() => setActiveTabId(tab.id)}
-              className={`flex shrink-0 flex-col justify-center whitespace-nowrap rounded-t border-b-2 px-3 py-1 text-left text-xs ${tab.id === activeTabId ? "border-sky-400 bg-zinc-800 text-zinc-100" : "border-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"}`}
-            >
-              <span>{tabs.some((other) => other.name === tab.name && other.path !== tab.path) ? tab.path : tab.name}</span>
-              {tab.branch && <span className="font-mono text-[10px] text-zinc-400">{tab.branch}</span>}
-            </button>
-          ))}
+          {tabs.map((tab, index) => {
+            const active = tab.id === activeTabId;
+            const closable = tab.id !== MAIN_TAB;
+            const label = tabs.some((other) => other.name === tab.name && other.path !== tab.path) ? tab.path : tab.name;
+            const parent = runParents[tab.id];
+            const parentOpen = parent && tabsById.has(runTab(parent).id);
+            const loadingParent = downstreamLoading && downstreamRequest.current?.fromTab === tab.id && !downstreamRequest.current.jobName;
+            return (
+              <div
+                key={tab.id}
+                role="presentation"
+                className={`flex shrink-0 items-center rounded-t border-b-2 ${active ? "border-sky-400 bg-zinc-800 text-zinc-100" : "border-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"}`}
+                onDragOver={(event) => {
+                  if (!draggingTab.current) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                }}
+                onDrop={(event) => {
+                  if (!draggingTab.current) return;
+                  event.preventDefault();
+                  moveTab(draggingTab.current, tab.id);
+                  draggingTab.current = null;
+                }}
+              >
+                <button
+                  id={`pipeline-tab-${index}`}
+                  data-tab-id={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  aria-controls="active-pipeline"
+                  aria-keyshortcuts={`Alt+ArrowLeft Alt+ArrowRight${closable ? " Delete" : ""}`}
+                  tabIndex={active ? 0 : -1}
+                  title={`${tab.branch ? `${tab.path} @ ${tab.branch}` : tab.path} — drag to reorder`}
+                  draggable={tabs.length > 1}
+                  onDragStart={(event) => {
+                    draggingTab.current = tab.id;
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", tab.name);
+                  }}
+                  onDragEnd={() => { draggingTab.current = null; }}
+                  onClick={() => activateTab(tab.id)}
+                  className={`flex h-full flex-col justify-center whitespace-nowrap py-1 pl-3 text-left text-xs ${closable ? "pr-1" : "pr-3"}`}
+                >
+                  <span>{label}</span>
+                  {tab.branch && <span className="font-mono text-[10px] text-zinc-400">{tab.branch}</span>}
+                </button>
+                {parent && (
+                  <button
+                    type="button"
+                    aria-label={`Open parent pipeline #${parent.id}`}
+                    title={parentOpen ? `Switch to parent pipeline #${parent.id}` : `Reopen parent pipeline #${parent.id}`}
+                    tabIndex={active ? 0 : -1}
+                    disabled={downstreamLoading && !parentOpen}
+                    onClick={() => openParentRun(tab.id, parent)}
+                    className="mx-1 whitespace-nowrap rounded bg-zinc-950/60 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-zinc-700 disabled:opacity-50"
+                  >{loadingParent ? "Loading…" : `↑ #${parent.id}`}</button>
+                )}
+                {closable && (
+                  <button
+                    type="button"
+                    aria-label={`Close ${label}${tab.branch ? ` ${tab.branch}` : ""} tab`}
+                    title="Close tab"
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => closeTab(tab.id)}
+                    className="mr-1 flex size-5 items-center justify-center rounded text-sm leading-none text-zinc-400 hover:bg-zinc-700 hover:text-zinc-100"
+                  >×</button>
+                )}
+              </div>
+            );
+          })}
         </div>
+        {downstreamError?.tabId === activeTabId && !downstreamError.jobName && (
+          <p role="alert" className="break-words border-b border-red-900 bg-red-950 px-4 py-2 text-xs text-red-300">
+            Could not reopen parent pipeline: {downstreamError.message}
+          </p>
+        )}
         {/* toolbar */}
         <div className="flex items-center gap-4 px-4 py-2 text-xs border-b border-zinc-800 bg-zinc-900">
           {/* view mode tabs */}
-          {totalCount > 0 && (
+          {totalCount > 0 && !runtime && (
             <div className="flex items-center gap-0.5 rounded bg-zinc-800 p-0.5">
               <button
                 className={`px-2.5 py-1 rounded text-xs transition-colors ${viewMode === "pipeline" ? "bg-zinc-700 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
@@ -477,7 +827,15 @@ export default function App() {
             </div>
           )}
 
-          {totalCount > 0 && (
+          {runtime && activePipeline.run && (
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <span>#{activePipeline.run.id} · {activePipeline.run.status}</span>
+              <span className="truncate text-zinc-400">{activePipeline.run.ref}</span>
+              {activePipeline.run.web_url && <a href={activePipeline.run.web_url} target="_blank" rel="noreferrer" className="text-sky-400 hover:underline">Open run in GitLab ↗</a>}
+              <span className="text-zinc-400">{totalCount} jobs</span>
+            </span>
+          )}
+          {totalCount > 0 && !runtime && (
             <>
               <span className="text-zinc-400">
                 <span className="font-medium text-emerald-400">{enabledCount}</span>
@@ -503,7 +861,7 @@ export default function App() {
               )}
             </>
           )}
-          <div className="flex items-center gap-3 ml-auto">
+          {!runtime && <div className="flex items-center gap-3 ml-auto">
             <label className="flex items-center gap-1.5 text-zinc-500 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -524,7 +882,7 @@ export default function App() {
                 Show stage edges
               </label>
             )}
-          </div>
+          </div>}
         </div>
 
         {/* warnings */}
@@ -539,31 +897,33 @@ export default function App() {
         {/* main area */}
         <div id="active-pipeline" role="tabpanel" aria-labelledby={`pipeline-tab-${activeTabIndex}`} className="relative flex flex-1 overflow-hidden">
           {/* loading indicator — top-right, overlays the graph */}
-          {loading && (
+          {loading && !runtime && (
             <div className="absolute top-3 right-3 z-20 flex items-center gap-2 rounded-md border border-zinc-700 bg-zinc-900/80 px-2.5 py-1.5 shadow-lg backdrop-blur-sm pointer-events-none">
               <Spinner />
               <span className="text-xs text-zinc-300">Analyzing…</span>
             </div>
           )}
 
-          {error && !activeTab ? (
+          {!runtime && error && !activeTab ? (
             <div className="flex items-center justify-center flex-1">
               <div className="max-w-lg p-6 border border-red-800 rounded-lg bg-red-950">
-                <p className="mb-2 text-sm font-medium text-red-400">Parse error</p>
+                <p className="mb-2 text-sm font-medium text-red-400">Analysis failed</p>
                 <pre className="text-xs text-red-300 whitespace-pre-wrap">{error}</pre>
               </div>
             </div>
           ) : activePipeline.jobs.length === 0 ? (
-            <EmptyState />
+            runtime ? <div className="m-auto text-sm text-zinc-400">No jobs recorded</div> : <EmptyState />
           ) : enabledCount === 0 && !showDisabled ? (
             <NoJobsState onShowDisabled={() => setShowDisabled(true)} />
-          ) : viewMode === "artifacts" ? (
+          ) : !runtime && viewMode === "artifacts" ? (
             <ArtifactFlowView
               key={activeTabId}
               pipeline={activePipeline}
               selectedJob={selectedJob}
               onSelectJob={selectJob}
               showDisabled={showDisabled}
+              initialViewport={initialViewport}
+              onViewportMove={rememberViewport}
             />
           ) : (
             <PipelineGraph
@@ -571,20 +931,74 @@ export default function App() {
               pipeline={activePipeline}
               selectedJob={selectedJob}
               onSelectJob={selectJob}
-              showStageEdges={showStageEdges}
+              onViewLog={runtime ? openJobLog : undefined}
+              onBackgroundClick={minimizeTabLogs}
+              showStageEdges={runtime || showStageEdges}
               showDisabled={showDisabled}
+              initialViewport={initialViewport}
+              onViewportMove={rememberViewport}
             />
           )}
 
           <JobDetails
             job={selectedJob}
             onClose={() => selectJob(null)}
-            downstreamLoading={downstreamLoading || loading}
+            downstreamLoading={downstreamLoading || (!runtime && loading)}
             downstreamError={downstreamError?.tabId === activeTabId && downstreamError.jobName === selectedJob?.name ? downstreamError.message : null}
             onViewDownstream={onViewDownstream}
+            branchOverrides={branchOverrides[overrideScope]}
+            onBranchOverride={(index, branch) => setBranchOverrides((overrides) => ({
+              ...overrides,
+              [overrideScope]: { ...overrides[overrideScope], [index]: branch },
+            }))}
+            onBrowseArtifacts={activePipeline.run ? (job) => {
+              if (!activePipeline.run || !job.trace_job_id || !job.artifact_archive) return;
+              setArtifactJob({
+                jobName: job.name, jobId: job.trace_job_id, projectId: activePipeline.run.project_id,
+                archiveName: job.artifact_archive, webUrl: job.web_url,
+              });
+            } : undefined}
           />
+          {minimizedLogs.length > 0 && (
+            <div className="pointer-events-none absolute bottom-3 left-14 right-3 z-30 flex">
+              <div aria-label="Minimized job logs" role="group" className="pointer-events-auto flex max-w-full gap-1 overflow-x-auto rounded border border-zinc-700 bg-zinc-900 p-1 shadow-lg">
+                {minimizedLogs.map(({ key, log }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    title={`Restore log: ${log.title}`}
+                    aria-label={`Restore log for ${log.title}`}
+                    className="flex max-w-48 shrink-0 items-center gap-1.5 rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
+                    onClick={() => restoreLog(key)}
+                  >
+                    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 text-sky-300" fill="none" stroke="currentColor"><path d="M2 3h12v10H2z M4 6l2 2-2 2m4 0h3" /></svg>
+                    <span className="truncate">{log.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+      {jobLogs.map((entry, index) => (
+        <JobLogDialog
+          key={entry.key}
+          log={entry.log}
+          open={entry.tabId === activeTabId && !entry.minimized}
+          layer={100 + index}
+          offset={entry.offset}
+          onActivate={() => restoreLog(entry.key)}
+          onMinimize={() => minimizeLog(entry.key)}
+          onClose={() => closeLog(entry.key)}
+          onSave={vscodeApi ? (filename, text) => requestRun<boolean>("save-trace", { filename, text }) : undefined}
+        />
+      ))}
+      {artifactJob && <ArtifactBrowser
+        job={artifactJob}
+        request={requestRun}
+        onClose={() => setArtifactJob(null)}
+        onSave={vscodeApi ? (payload, filename) => requestRun<boolean>("save-artifact", { ...payload, filename }) : undefined}
+      />}
     </div>
   );
 }

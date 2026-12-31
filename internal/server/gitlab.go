@@ -121,6 +121,8 @@ func handleDownstream(opts Options) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		result.Project = req.Trigger.Project
+		result.ProjectURL = gitlab.ProjectWebURL(opts.GitLab.URL, req.Trigger.Project)
 		writeJSON(w, result)
 	}
 }

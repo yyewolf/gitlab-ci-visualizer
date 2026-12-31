@@ -6,6 +6,7 @@ import {
   type Node,
   type Edge as FlowEdge,
   type NodeMouseHandler,
+  type Viewport,
   MarkerType,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -17,6 +18,10 @@ interface Props {
   pipeline: Pipeline;
   selectedJob: Job | null;
   onSelectJob: (job: Job | null) => void;
+  onViewLog?: (job: Job) => void;
+  onBackgroundClick?: () => void;
+  initialViewport?: Viewport;
+  onViewportMove: (viewport: Viewport) => void;
   showStageEdges: boolean;
   showDisabled: boolean;
 }
@@ -34,10 +39,15 @@ export default function PipelineGraph({
   pipeline,
   selectedJob,
   onSelectJob,
+  onViewLog,
+  onBackgroundClick,
+  initialViewport,
+  onViewportMove,
   showStageEdges,
   showDisabled,
 }: Props) {
   const [hoveredJobName, setHoveredJobName] = useState<string | null>(null);
+  const [startingViewport] = useState(initialViewport);
 
   // Stable structure: positions, isInstant, visible sets
   const { baseNodes, stageNodes, baseFlowEdges, allVisibleEdges, visibleJobNames } =
@@ -68,6 +78,7 @@ export default function PipelineGraph({
         ...n,
         data: {
           ...(n.data as JobNodeData),
+          onViewLog,
           isSelected: n.id === selectedJob?.name,
           isHighlighted: n.id === hoveredJobName,
           isAncestor: ancestorPath?.jobs.has(n.id) ?? false,
@@ -79,7 +90,7 @@ export default function PipelineGraph({
         } satisfies JobNodeData,
       })),
       ),
-    [stageNodes, baseNodes, selectedJob, hoveredJobName, hoveredJobEnabled, ancestorPath],
+    [stageNodes, baseNodes, selectedJob, hoveredJobName, hoveredJobEnabled, ancestorPath, onViewLog],
   );
 
   // Merge path highlighting into edges
@@ -106,9 +117,10 @@ export default function PipelineGraph({
   const onNodeClick: NodeMouseHandler = useCallback(
     (_, node) => {
       const job = pipeline.jobs.find((j) => j.name === node.id);
+      if (!job) onBackgroundClick?.();
       onSelectJob(job ?? null);
     },
-    [pipeline, onSelectJob],
+    [pipeline, onBackgroundClick, onSelectJob],
   );
 
   const onNodeMouseEnter: NodeMouseHandler = useCallback((_, node) => {
@@ -121,7 +133,10 @@ export default function PipelineGraph({
     setHoveredJobName(null);
   }, []);
 
-  const onPaneClick = useCallback(() => onSelectJob(null), [onSelectJob]);
+  const onPaneClick = useCallback(() => {
+    onBackgroundClick?.();
+    onSelectJob(null);
+  }, [onBackgroundClick, onSelectJob]);
 
   return (
     <div className="flex-1 relative bg-zinc-950">
@@ -133,7 +148,9 @@ export default function PipelineGraph({
         onNodeMouseEnter={onNodeMouseEnter}
         onNodeMouseLeave={onNodeMouseLeave}
         onPaneClick={onPaneClick}
-        fitView
+        defaultViewport={startingViewport}
+        onMove={(_, viewport) => onViewportMove(viewport)}
+        fitView={!startingViewport}
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.2}
         maxZoom={2}

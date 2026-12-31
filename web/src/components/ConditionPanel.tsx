@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import PopupWindow from "./PopupWindow";
 import type { ConditionState } from "../types";
 
 interface Props {
@@ -28,13 +29,7 @@ const PIPELINE_SOURCES = [
 
 export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, suggestedBranches, suggestedVariables = [], variableDefaults = {} }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
-  const previewDialog = useRef<HTMLDialogElement>(null);
-  const [preview, setPreview] = useState({ name: "", value: "" });
-
-  function showPreview(name: string, value: string) {
-    setPreview({ name, value });
-    previewDialog.current?.showModal();
-  }
+  const [preview, setPreview] = useState<{ name: string; value: string } | null>(null);
 
   function set(patch: Partial<ConditionState>) {
     onChange({ ...state, ...patch });
@@ -231,7 +226,7 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
                         type="button"
                         aria-label={`Preview file content for ${key}`}
                         title="Preview multiline content"
-                        onClick={() => showPreview(key, value)}
+                        onClick={() => setPreview({ name: key, value })}
                         className="rounded p-1 text-sky-400 hover:bg-zinc-800 hover:text-sky-300"
                       >
                         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -269,19 +264,9 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
         )}
       </div>
 
-      <dialog
-        ref={previewDialog}
-        aria-labelledby="variable-preview-title"
-        className="w-[min(42rem,90vw)] rounded-lg border border-zinc-700 bg-zinc-900 p-4 text-zinc-100 backdrop:bg-black/70"
-      >
-        <div className="mb-3 flex items-center justify-between gap-4">
-          <h2 id="variable-preview-title" className="min-w-0 break-all font-mono text-sm">{preview.name}</h2>
-          <form method="dialog">
-            <button className={btn}>Close</button>
-          </form>
-        </div>
-        <pre className="max-h-[60vh] overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview.value}</pre>
-      </dialog>
+      <PopupWindow open={preview !== null} title={preview?.name ?? ""} width={672} height={400} onClose={() => setPreview(null)}>
+        <pre className="min-h-0 flex-1 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview?.value}</pre>
+      </PopupWindow>
     </aside>
   );
 }

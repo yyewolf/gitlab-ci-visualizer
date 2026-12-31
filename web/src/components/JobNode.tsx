@@ -4,6 +4,7 @@ import type { Job } from "../types";
 
 export type JobNodeData = {
   job: Job;
+  onViewLog?: (job: Job) => void;
   isSelected: boolean;
   isHighlighted: boolean; // hovered
   isAncestor: boolean;    // in the upstream path of the hovered job
@@ -30,11 +31,19 @@ const whenLabel: Record<string, string> = {
   never: "never",
 };
 
+const runDot: Record<string, string> = {
+  success: "bg-emerald-500",
+  failed: "bg-red-500",
+  running: "bg-blue-500",
+  pending: "bg-amber-500",
+  manual: "bg-amber-500",
+};
+
 function JobNode({ data }: NodeProps) {
-  const { job, isSelected, isHighlighted, isAncestor, isDimmed, isInstant, activeHandles } =
+  const { job, onViewLog, isSelected, isHighlighted, isAncestor, isDimmed, isInstant, activeHandles } =
     data as JobNodeData;
 
-  const dot = job.enabled ? whenDot[job.when] ?? "bg-emerald-500" : "bg-zinc-600";
+  const dot = job.run_status ? runDot[job.run_status] ?? "bg-zinc-500" : job.enabled ? whenDot[job.when] ?? "bg-emerald-500" : "bg-zinc-600";
 
   let ring: string;
   let shadow = "";
@@ -51,7 +60,7 @@ function JobNode({ data }: NodeProps) {
   }
 
   const dimClass = isDimmed ? "opacity-20" : job.enabled ? "" : "opacity-50";
-  const showTooltip = isHighlighted && isInstant && job.enabled;
+  const showTooltip = isHighlighted && isInstant && job.enabled && !job.run_status;
 
   return (
     // overflow-visible so the instant tooltip can escape the node box
@@ -87,16 +96,25 @@ function JobNode({ data }: NodeProps) {
           >
             {job.name}
           </span>
-          {isInstant && (
+          {isInstant && !job.run_status && (
             <span className="ml-auto flex-shrink-0 text-[10px] text-sky-500" title="Starts immediately, no prerequisites">
               ⚡
             </span>
+          )}
+          {job.trace_job_id && onViewLog && (
+            <button
+              className="nodrag nopan shrink-0 rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-zinc-700"
+              aria-label={`View logs for ${job.name}`}
+              onClick={(event) => { event.stopPropagation(); onViewLog(job); }}
+            >Logs</button>
           )}
         </div>
 
         {/* badges row */}
         <div className="flex flex-wrap gap-1 mt-1.5 ml-4">
-          {job.when !== "on_success" && (
+          {job.run_status ? (
+            <Badge color={job.run_status === "success" ? "emerald" : job.run_status === "failed" ? "rose" : job.run_status === "running" ? "sky" : "zinc"}>{job.run_status}</Badge>
+          ) : job.when !== "on_success" && (
             <Badge color="zinc">{whenLabel[job.when] ?? job.when}</Badge>
           )}
           {job.allow_failure && <Badge color="amber">allow fail</Badge>}

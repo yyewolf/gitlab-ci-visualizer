@@ -34,6 +34,7 @@ func Analyze(input Input) (*Output, error) {
 			continue // template / hidden job
 		}
 		j := processJob(name, raw, vars, stageIdx)
+		j.ResolvedVariables = visibleVariables(ci.variables, j.Variables, input.Variables)
 		j.DownstreamTargets = resolveTriggerTargets(j, ci.variables, input.Variables)
 		jobs = append(jobs, j)
 	}

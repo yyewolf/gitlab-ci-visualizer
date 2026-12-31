@@ -37,6 +37,26 @@ type APIError struct {
 
 func (e *APIError) Error() string { return e.Message }
 
+func ProjectWebURL(instance, project string) string {
+	base, err := url.Parse(instance)
+	if err != nil || !(base.Scheme == "http" || base.Scheme == "https") || base.Hostname() == "" || base.User != nil || strings.Contains(project, `\`) {
+		return ""
+	}
+	segments := strings.Split(project, "/")
+	if len(segments) < 2 {
+		return ""
+	}
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return ""
+		}
+	}
+	base.Path = strings.TrimRight(base.Path, "/") + "/" + project
+	base.RawPath, base.RawQuery, base.Fragment = "", "", ""
+	base.ForceQuery = false
+	return base.String()
+}
+
 // LintResult mirrors the GitLab CI lint API response.
 type LintResult struct {
 	Valid      bool     `json:"valid"`
@@ -44,6 +64,8 @@ type LintResult struct {
 	Warnings   []string `json:"warnings"`
 	MergedYAML string   `json:"merged_yaml"`
 }
+
+const lintWorkflowBlocked = "The pipeline did not run. Review the workflow:rules configuration for the pipeline."
 
 func (c Config) httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
@@ -98,6 +120,10 @@ func (c Config) Lint(ctx context.Context, content, project, ref string) (LintRes
 	var result LintResult
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return LintResult{}, err
+	}
+	if project != "" && !result.Valid && strings.TrimSpace(result.MergedYAML) != "" &&
+		len(result.Errors) == 1 && strings.TrimSpace(result.Errors[0]) == lintWorkflowBlocked {
+		return result, nil
 	}
 	if !result.Valid && len(result.Errors) > 0 {
 		return result, &APIError{Message: "GitLab validation errors:\n" + strings.Join(result.Errors, "\n")}

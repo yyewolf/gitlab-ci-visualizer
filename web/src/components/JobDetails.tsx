@@ -6,11 +6,14 @@ interface Props {
   downstreamLoading: boolean;
   downstreamError: string | null;
   onViewDownstream: (target: DownstreamTarget) => void;
+  branchOverrides?: Record<number, string>;
+  onBranchOverride: (index: number, branch: string) => void;
+  onBrowseArtifacts?: (job: Job) => void;
 }
 
 const instanceCard = "rounded-md border border-zinc-700/60 bg-zinc-800/60 px-2.5 py-2 hover:border-zinc-600 transition-colors";
 
-export default function JobDetails({ job, onClose, downstreamLoading, downstreamError, onViewDownstream }: Props) {
+export default function JobDetails({ job, onClose, downstreamLoading, downstreamError, onViewDownstream, branchOverrides, onBranchOverride, onBrowseArtifacts }: Props) {
   if (!job) return null;
 
   return (
@@ -32,8 +35,17 @@ export default function JobDetails({ job, onClose, downstreamLoading, downstream
       <div className="overflow-y-auto flex-1 p-4 space-y-4 text-xs">
         {/* status */}
         <Section title="Status">
-          <Row label="Enabled">{job.enabled ? "✓ yes" : "✗ no"}</Row>
-          <Row label="When">{job.when}</Row>
+          {job.run_status ? (
+            <>
+              <Row label="Job status">{job.run_status}</Row>
+              {job.web_url && <a href={job.web_url} target="_blank" rel="noreferrer" className="text-sky-400 hover:underline">Open job in GitLab ↗</a>}
+            </>
+          ) : (
+            <>
+              <Row label="Enabled">{job.enabled ? "✓ yes" : "✗ no"}</Row>
+              <Row label="When">{job.when}</Row>
+            </>
+          )}
           {job.allow_failure && <Row label="Allow failure">yes</Row>}
           {job.interruptible && <Row label="Interruptible">yes</Row>}
           {job.image && <Row label="Image">{job.image}</Row>}
@@ -57,7 +69,20 @@ export default function JobDetails({ job, onClose, downstreamLoading, downstream
           </Section>
         )}
 
-        {/* artifacts */}
+        {(job.artifact_archive || !!job.run_artifacts?.length) && (
+          <Section title="Artifacts">
+            {job.artifacts_expire_at && <Row label="Expires">{new Date(job.artifacts_expire_at).toLocaleString()}</Row>}
+            {job.artifact_archive && <p className="break-all font-mono text-zinc-300">{job.artifact_archive}</p>}
+            {job.artifact_archive && onBrowseArtifacts ? (
+              <button
+                onClick={() => onBrowseArtifacts(job)}
+                className="mt-2 rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs text-sky-300 hover:bg-zinc-700"
+              >Browse artifacts</button>
+            ) : job.web_url && (
+              <a href={job.web_url} target="_blank" rel="noreferrer" className="mt-2 block text-sky-400 hover:underline">View artifacts and reports in GitLab ↗</a>
+            )}
+          </Section>
+        )}
         {job.artifacts && (
           <Section title="Artifacts">
             {job.artifacts.paths?.map((p) => (
@@ -89,31 +114,36 @@ export default function JobDetails({ job, onClose, downstreamLoading, downstream
         )}
 
         {/* variables */}
-        {job.variables && Object.keys(job.variables).length > 0 && (
-          <Section title="Variables">
-            {Object.entries(job.variables).map(([k, v]) => (
-              <div key={k} className="flex gap-1">
-                <span className="text-zinc-500 flex-shrink-0">{k}=</span>
-                <span className="text-zinc-300 break-all font-mono">{v}</span>
-              </div>
-            ))}
-          </Section>
-        )}
-
         {/* trigger */}
         {job.trigger && (
           <Section title="Trigger">
-            {job.trigger.include ? (
+            {job.run_status ? (
+              <Row label="Type">recorded trigger</Row>
+            ) : job.trigger.include ? (
               <Row label="Type">parent-child</Row>
             ) : (
               <Row label="Type">multi-project</Row>
             )}
             {job.trigger.strategy && <Row label="Strategy">{job.trigger.strategy}</Row>}
             <div className="mt-2 space-y-1.5">
-              {job.downstream_targets?.map((target, index) => (
+              {job.downstream_targets?.map((target, index, targets) => {
+                const canOverride = !job.run_status && !target.trigger.include && !!job.trigger?.project;
+                const override = canOverride ? branchOverrides?.[index]?.trim() : undefined;
+                const branch = override || target.trigger.branch;
+                const error = !canOverride || !override ? target.error
+                  : target.project_error || (!target.branch_error ? target.error : undefined);
+                const resolved = override ? { ...target, trigger: { ...target.trigger, branch }, error } : target;
+                return (
                 <div key={index} className={instanceCard}>
                   <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-[10px] leading-snug">
-                    {target.trigger.include ? (
+                    {job.run_status ? target.run && (
+                      <>
+                        <dt className="text-zinc-400">Project</dt>
+                        <dd className="break-all font-mono text-violet-300">{target.run.project || `Project ${target.run.project_id}`}</dd>
+                        <dt className="text-zinc-400">Run</dt>
+                        <dd className="break-all font-mono text-violet-300">#{target.run.id} · {target.run.status}</dd>
+                      </>
+                    ) : target.trigger.include ? (
                       <>
                         <dt className="text-zinc-400">File</dt>
                         <dd className="break-all font-mono text-violet-300">{target.trigger.include}</dd>
@@ -127,20 +157,35 @@ export default function JobDetails({ job, onClose, downstreamLoading, downstream
                       </>
                     )}
                   </dl>
-                  {target.error ? (
-                    <p className="mt-2 break-words text-[10px] text-amber-400">{target.error}</p>
+                  {canOverride && (
+                    <label className="mt-2 block text-[10px] text-zinc-400">
+                      Branch override
+                      <input
+                        type="text"
+                        aria-label={`Branch override for ${target.trigger.project || "unresolved project"}${targets.length > 1 ? ` (target ${index + 1})` : ""}`}
+                        value={branchOverrides?.[index] ?? ""}
+                        onChange={(event) => onBranchOverride(index, event.target.value)}
+                        placeholder="Use configured branch"
+                        className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-zinc-200"
+                      />
+                    </label>
+                  )}
+                  {error ? (
+                    <p className="mt-2 break-words text-[10px] text-amber-400">{error}</p>
                   ) : (
                     <button
-                      onClick={() => onViewDownstream(target)}
+                      onClick={() => onViewDownstream(resolved)}
                       disabled={downstreamLoading}
-                      aria-label={`View downstream pipeline: ${target.trigger.project || target.trigger.include}${target.trigger.branch ? ` @ ${target.trigger.branch}` : ""}`}
+                      aria-label={target.run ? `View downstream run #${target.run.id}` : `View downstream pipeline: ${target.trigger.project || target.trigger.include}${branch ? ` @ ${branch}` : ""}`}
                       className="mt-2 text-left text-[10px] text-sky-400 hover:text-sky-300 hover:underline disabled:opacity-50"
                     >
-                      {downstreamLoading ? "Loading…" : "View downstream pipeline →"}
+                      {downstreamLoading ? "Loading…" : target.run ? "View downstream run →" : "View downstream pipeline →"}
                     </button>
                   )}
+                  {target.run?.web_url && <a href={target.run.web_url} target="_blank" rel="noreferrer" className="mt-1 block text-[10px] text-zinc-300 hover:underline">Open run in GitLab ↗</a>}
                 </div>
-              ))}
+                );
+              })}
             </div>
             {downstreamError && <p role="alert" className="mt-2 break-words text-red-400">{downstreamError}</p>}
           </Section>

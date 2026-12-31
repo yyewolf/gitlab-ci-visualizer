@@ -72,3 +72,23 @@ explicit:
 		t.Errorf("runtime input missing from suggestions: %v", pipeline.SuggestedVariables)
 	}
 }
+
+func TestAnalyzeSeparatesProjectAndBranchErrors(t *testing.T) {
+	const config = `
+child:
+  trigger:
+    project: group/$PROJECT_NAME
+    branch: test-${CI_PIPELINE_IID}
+`
+	result, err := Analyze(Input{YAML: config})
+	if err != nil || result.Error != "" || len(result.Jobs) != 1 || len(result.Jobs[0].DownstreamTargets) != 1 {
+		t.Fatalf("unexpected analysis: %+v, %v", result, err)
+	}
+	target := result.Jobs[0].DownstreamTargets[0]
+	if target.ProjectError != "Missing variables: PROJECT_NAME" || target.BranchError != "Missing variables: CI_PIPELINE_IID" {
+		t.Fatalf("expected separate field errors: %+v", target)
+	}
+	if !slices.Equal(target.Missing, []string{"CI_PIPELINE_IID", "PROJECT_NAME"}) {
+		t.Fatalf("incorrect suggestions: %v", target.Missing)
+	}
+}

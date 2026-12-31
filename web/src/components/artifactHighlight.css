@@ -1,0 +1,7 @@
+.artifact-highlight :is(.hljs-comment, .hljs-quote) { color: #a1a1aa; }
+.artifact-highlight :is(.hljs-attr, .hljs-attribute, .hljs-number, .hljs-literal) { color: #f9a8d4; }
+.artifact-highlight :is(.hljs-string, .hljs-addition, .hljs-bullet) { color: #86efac; }
+.artifact-highlight :is(.hljs-keyword, .hljs-name, .hljs-selector-tag, .hljs-tag) { color: #93c5fd; }
+.artifact-highlight :is(.hljs-title, .hljs-section, .hljs-meta, .hljs-type) { color: #c4b5fd; }
+.artifact-highlight :is(.hljs-symbol, .hljs-variable, .hljs-built_in) { color: #fde68a; }
+.artifact-highlight .hljs-deletion { color: #fca5a5; }

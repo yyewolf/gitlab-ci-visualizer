@@ -59,6 +59,7 @@ samples/
 2. Server: `parser.go` unmarshals YAML and resolves `extends`, `pipeline.go` resolves jobs, evaluates rules, computes dependency edges, artifact edges, and extracts trigger info, emits `Output` JSON.
 3. Frontend receives `Output` (stages, jobs, edges, artifact_edges, suggestions, warnings) and renders the selected view.
 4. With a GitLab token, the frontend (standalone) or extension first calls `/api/resolve` to merge includes, then `/api/analyze`. The analyzer expands trigger targets per matrix entry. The frontend calls `/api/downstream` the first time the user opens a target per analysis and caches the graph in a pipeline tab.
+   GitLab CI Lint may return merged YAML even when `workflow:rules` blocks its simulated push. Keep that YAML if the workflow rejection is the only error; use the UI's selected source for local job-rule evaluation.
 
 ### Server mode (`glvis`)
 
@@ -68,6 +69,11 @@ The binary embeds `web/dist` and `samples` at compile time. Running `glvis` (or 
 - `POST /api/analyze` - analysis endpoint
 - `POST /api/resolve` - include resolution via the GitLab CI lint API
 - `POST /api/downstream` - resolve + analyze a trigger's downstream pipeline
+- `POST /api/runs/list` - find actual runs for a branch, including its merge request runs
+- `POST /api/runs/graph` - read recorded jobs and bridges by numeric project and pipeline ID
+- `POST /api/runs/trace` - read a bounded, non-cached job log on demand by project and job ID
+- `POST /api/runs/artifacts` and `POST /api/runs/artifact-preview` - list a run job's artifact directory and preview UTF-8 text
+- `GET /api/runs/artifact-download` - stream a single artifact or the ZIP as an attachment
 - `GET /samples/*` - embedded sample YAML files
 
 The frontend calls `/api/analyze` in both dev (Vite proxies it) and production. The VSCode extension spawns this server and calls the same endpoints over HTTP.
@@ -190,7 +196,13 @@ If you add `default:` support, parse it in `parser.go`, add a field to `parsedCI
 - Both views share the same layout algorithm (stage columns) and `computeAncestors` BFS logic (each file has its own copy since edge IDs differ).
 - The right panel (`JobDetails.tsx`) renders each `downstream_targets` entry as a navigation button or a resolution diagnostic.
 - View mode state lives in `App.tsx` as `viewMode: "pipeline" | "artifacts"`.
-- Pipeline tabs live in `App.tsx`. A downstream tab is keyed by project and branch (or the local include path), holds its loaded graph, and preserves its selected job while inactive. A new analysis resets the tabs.
+- Pipeline tabs live in `App.tsx`. Preview targets are keyed by project and branch (or local include path); execution tabs are keyed by project and pipeline ID. Reanalyzing a preview clears preview tabs only. Refreshing a run updates that run's tab without clearing the others.
+- A tab remembers its viewport separately for each graph view, and reordering does not change tab identity. Preview trigger cards can override only the branch; a project resolution error still blocks navigation.
+- Closing a run or downstream tab removes its tab-local view state and logs. The main Configuration Preview stays available.
+- Run ancestry outlives individual tabs: a downstream tab can reopen the recorded parent run by project ID and pipeline ID.
+- Tab activation aligns the sidebar mode with the selected view. Artifact and log highlighting renders text nodes only; log copy and save use the plain trace.
+- File, artifact, and log popups use `PopupWindow` for movement and resizing. The sidebar uses the project URL from the active graph or the checkout's initial context.
+- Log popups are non-modal and keyed by tab and job. Opening an existing log restores it; changing tabs preserves window state, and clicking the graph background minimizes that tab's logs.
 
 ### Handle IDs (React Flow)
 
@@ -269,5 +281,7 @@ includes via CI Lint, then analyzes the downstream configuration.
 | ext → web | `error` | `string` | analysis or resolution failed |
 | web → ext | `ready` | - | webview loaded |
 | web → ext | `view-downstream` | `{ requestId, payload: { trigger, variables } }` | user opened a target not yet cached |
+| web → ext | `run-request` | `{ requestId, operation, payload }` | list runs or load a run graph |
+| ext → web | `run-response` | `{ requestId, data?, error? }` | run request completed |
 | web → ext | `analyze` | `PipelineInput` | user clicked Analyze |
 | web → ext | `analyze-with-gitlab` | `PipelineInput` | user clicked Analyze with GitLab |

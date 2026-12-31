@@ -285,3 +285,37 @@ Skip if `--no-browser` is passed or `$GLVIS_NO_BROWSER` is set (useful for CI).
 - **2026-12-30** — Keep downstream graphs in project/branch tabs for the lifetime
   of one analysis. _Rationale: users can switch between targets without
   requesting the same configuration from GitLab again._
+- **2026-12-31** — Keep CI Lint dry runs for branch-specific includes, but
+  accept merged YAML when the only lint error is a workflow rejection.
+  _Rationale: GitLab's push simulation can reject merge-request-only workflows
+  even though it successfully resolved the selected branch's configuration._
+- **2026-12-31** — Add a Pipeline Run mode alongside Configuration Preview.
+  Combine branch and merge request runs, and follow recorded downstream IDs.
+  _Rationale: monitoring an actual run must not depend on YAML simulation or
+  temporary branches. Do not infer job dependency edges from execution data._
+- **2026-12-31** — Keep preview and execution tabs independently and retrieve
+  execution dependencies from GitLab GraphQL. Show only displayable
+  configuration variables and run metadata; fetch job traces only on click.
+  _Rationale: preserve both analyses and avoid exposing secret variables._
+- **2026-12-31** — Use GitLab's artifact tree for directory browsing, preview
+  supported text as plain text, and stream downloads as attachments.
+  _Rationale: viewing artifacts should not extract entire archives or execute
+  artifact content._
+- **2026-12-31** — Keep graph viewports by tab and allow tab reordering.
+  Override only the branch on a preview trigger card, without changing YAML
+  or ignoring project errors. _Rationale: compare reference branches and
+  recorded runs side by side._
+- **2026-12-31** — Align the sidebar mode on tab activation. Highlight
+  artifacts and logs as text nodes and keep log copy/save plain.
+  _Rationale: navigation and presentation should not change or execute content._
+- **2026-12-31** — Share movable and resizable popup behavior across previews
+  and show the active graph's project link in the sidebar.
+  _Rationale: preserve task context while reading wide or long results._
+- **2026-12-31** — Keep non-modal log windows and minimized log buttons
+  per pipeline tab. _Rationale: compare multiple logs without reloading
+  traces or interrupting graph navigation._
+- **2026-12-31** — Make run and downstream tabs closable and keep the main
+  Configuration Preview available. _Rationale: clear finished work and its logs
+  without losing access to the checkout's preview._
+- **2026-12-31** — Record run ancestry separately from open tabs. _Rationale:
+  a downstream run should link to its exact parent even after that tab closes._

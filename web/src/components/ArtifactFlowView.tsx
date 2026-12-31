@@ -6,6 +6,7 @@ import {
   type Node,
   type Edge as FlowEdge,
   type NodeMouseHandler,
+  type Viewport,
   MarkerType,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -17,6 +18,8 @@ interface Props {
   pipeline: Pipeline;
   selectedJob: Job | null;
   onSelectJob: (job: Job | null) => void;
+  initialViewport?: Viewport;
+  onViewportMove: (viewport: Viewport) => void;
   showDisabled: boolean;
 }
 
@@ -33,9 +36,12 @@ export default function ArtifactFlowView({
   pipeline,
   selectedJob,
   onSelectJob,
+  initialViewport,
+  onViewportMove,
   showDisabled,
 }: Props) {
   const [hoveredJobName, setHoveredJobName] = useState<string | null>(null);
+  const [startingViewport] = useState(initialViewport);
 
   const { baseNodes, stageNodes, baseFlowEdges, visibleArtifactEdges, visibleJobNames, inFlowSet } =
     useMemo(() => buildGraph(pipeline, showDisabled), [pipeline, showDisabled]);
@@ -132,7 +138,9 @@ export default function ArtifactFlowView({
         onNodeMouseEnter={onNodeMouseEnter}
         onNodeMouseLeave={onNodeMouseLeave}
         onPaneClick={onPaneClick}
-        fitView
+        defaultViewport={startingViewport}
+        onMove={(_, viewport) => onViewportMove(viewport)}
+        fitView={!startingViewport}
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.2}
         maxZoom={2}
