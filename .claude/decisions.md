@@ -319,3 +319,19 @@ Skip if `--no-browser` is passed or `$GLVIS_NO_BROWSER` is set (useful for CI).
   without losing access to the checkout's preview._
 - **2026-12-31** — Record run ancestry separately from open tabs. _Rationale:
   a downstream run should link to its exact parent even after that tab closes._
+- **2026-12-31** — Bind APIs to the active checkout when opening a CI file.
+  _Rationale: a browser upload omits the file path, so project-aware loading
+  needs a local path and may then read the selected GitLab ref._
+- **2026-12-31** — Keep branch and merge-request runs in newest-created order
+  and allow opening a pipeline ID in the active checkout's project without
+  changing that list. Show actual start, finish, and duration per run tab.
+  _Rationale: older and downstream runs must be inspectable without relying
+  on branch discovery or substituting creation time for execution time._
+- **2026-12-31** — Let the standalone browser pick YAML files from a local-only
+  directory listing, then reuse the existing path-based checkout switch.
+  _Rationale: a browser upload cannot provide the local path needed to find
+  the Git repository. VS Code keeps its native picker._
+- **2026-12-31** — Offer a GitLab branch picker and a separate ten-run
+  project-wide search in Pipeline Run mode. _Rationale: selecting a branch
+  sets the search filter without changing the Configuration Preview, and
+  refreshing repeats the last search scope._

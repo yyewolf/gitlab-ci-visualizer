@@ -45,12 +45,13 @@ func Execute(assets Assets) error {
 			defer stop()
 
 			opts := server.Options{
-				Addr:      addr,
-				WebFS:     assets.WebFS,
-				SamplesFS: assets.SamplesFS,
-				File:      resolved,
-				WorkDir:   workDir,
-				GitLab:    gitlabConfig(workDir),
+				Addr:         addr,
+				WebFS:        assets.WebFS,
+				SamplesFS:    assets.SamplesFS,
+				File:         resolved,
+				WorkDir:      workDir,
+				GitLab:       gitlabConfig(workDir),
+				GitLabForDir: gitlabConfigForDir,
 			}
 
 			return server.Serve(ctx, opts, func(url string) {
@@ -103,6 +104,20 @@ func gitlabConfig(dir string) gitlab.Config {
 	}
 	if creds, err := auth.Load(instance); err == nil {
 		return gitlab.Config{URL: creds.Instance, Token: creds.Token}
+	}
+	return gitlab.Config{URL: instance}
+}
+
+func gitlabConfigForDir(dir string) gitlab.Config {
+	instance := gitlab.DetectInstanceFromDir(dir)
+	if instance == "" {
+		return gitlab.Config{}
+	}
+	if configured := gitlabConfig(dir); strings.EqualFold(configured.URL, instance) {
+		return configured
+	}
+	if creds, err := auth.Load(instance); err == nil {
+		return gitlab.Config{URL: instance, Token: creds.Token}
 	}
 	return gitlab.Config{URL: instance}
 }

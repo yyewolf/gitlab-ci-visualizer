@@ -14,18 +14,21 @@ import (
 )
 
 type PipelineRun struct {
-	ID         int       `json:"id"`
-	ProjectID  int       `json:"project_id"`
-	Ref        string    `json:"ref"`
-	Status     string    `json:"status"`
-	Source     string    `json:"source,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	WebURL     string    `json:"web_url"`
-	Project    string    `json:"project,omitempty"`
-	ProjectURL string    `json:"project_url,omitempty"`
-	SHA        string    `json:"sha,omitempty"`
-	IID        int       `json:"iid,omitempty"`
-	Tag        bool      `json:"tag,omitempty"`
+	ID         int        `json:"id"`
+	ProjectID  int        `json:"project_id"`
+	Ref        string     `json:"ref"`
+	Status     string     `json:"status"`
+	Source     string     `json:"source,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Duration   *float64   `json:"duration,omitempty"`
+	WebURL     string     `json:"web_url"`
+	Project    string     `json:"project,omitempty"`
+	ProjectURL string     `json:"project_url,omitempty"`
+	SHA        string     `json:"sha,omitempty"`
+	IID        int        `json:"iid,omitempty"`
+	Tag        bool       `json:"tag,omitempty"`
 }
 
 type RunJob struct {
@@ -122,20 +125,29 @@ func (c Config) normalizeRun(run *PipelineRun, projectID int) {
 	}
 }
 
-func (c Config) ListRuns(ctx context.Context, project, branch string) ([]PipelineRun, error) {
-	projectPath := "/projects/" + url.PathEscape(project)
+func (c Config) ProjectID(ctx context.Context, project string) (int, error) {
 	var info struct {
 		ID int `json:"id"`
 	}
-	if _, err := c.runGET(ctx, projectPath, nil, &info); err != nil {
+	if _, err := c.runGET(ctx, "/projects/"+url.PathEscape(project), nil, &info); err != nil {
+		return 0, err
+	}
+	if info.ID <= 0 {
+		return 0, &APIError{Message: "GitLab did not return a valid project ID"}
+	}
+	return info.ID, nil
+}
+
+func (c Config) ListRuns(ctx context.Context, project, branch string) ([]PipelineRun, error) {
+	projectID, err := c.ProjectID(ctx, project)
+	if err != nil {
 		return nil, err
 	}
-	var runs []PipelineRun
-	if _, err := c.runGET(ctx, projectPath+"/pipelines", url.Values{
-		"ref": {branch}, "order_by": {"id"}, "sort": {"desc"}, "per_page": {"25"},
-	}, &runs); err != nil {
+	runs, err := c.projectRuns(ctx, project, branch, 25)
+	if err != nil {
 		return nil, err
 	}
+	projectPath := "/projects/" + url.PathEscape(project)
 	var mergeRequests []struct {
 		IID             int `json:"iid"`
 		SourceProjectID int `json:"source_project_id"`
@@ -147,7 +159,7 @@ func (c Config) ListRuns(ctx context.Context, project, branch string) ([]Pipelin
 		return nil, err
 	}
 	for _, mergeRequest := range mergeRequests {
-		if mergeRequest.SourceProjectID != info.ID {
+		if mergeRequest.SourceProjectID != projectID {
 			continue
 		}
 		var mergeRuns []PipelineRun
@@ -159,13 +171,39 @@ func (c Config) ListRuns(ctx context.Context, project, branch string) ([]Pipelin
 			if run.Source == "" {
 				run.Source = "merge_request_event"
 			}
-			c.normalizeRun(&run, info.ID)
 			runs = append(runs, run)
 		}
 	}
+	return c.normalizeRunList(runs, projectID, 25), nil
+}
+
+func (config Config) ListRecentRuns(ctx context.Context, project string) ([]PipelineRun, error) {
+	const limit = 10
+	projectID, err := config.ProjectID(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := config.projectRuns(ctx, project, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	return config.normalizeRunList(runs, projectID, limit), nil
+}
+
+func (config Config) projectRuns(ctx context.Context, project, branch string, limit int) ([]PipelineRun, error) {
+	query := url.Values{"order_by": {"id"}, "sort": {"desc"}, "per_page": {strconv.Itoa(limit)}}
+	if branch != "" {
+		query.Set("ref", branch)
+	}
+	var runs []PipelineRun
+	_, err := config.runGET(ctx, "/projects/"+url.PathEscape(project)+"/pipelines", query, &runs)
+	return runs, err
+}
+
+func (config Config) normalizeRunList(runs []PipelineRun, projectID, limit int) []PipelineRun {
 	byID := make(map[int]PipelineRun, len(runs))
 	for _, run := range runs {
-		c.normalizeRun(&run, info.ID)
+		config.normalizeRun(&run, projectID)
 		byID[run.ID] = run
 	}
 	runs = make([]PipelineRun, 0, len(byID))
@@ -178,7 +216,7 @@ func (c Config) ListRuns(ctx context.Context, project, branch string) ([]Pipelin
 		}
 		return runs[left].CreatedAt.After(runs[right].CreatedAt)
 	})
-	return runs[:min(len(runs), 25)], nil
+	return runs[:min(len(runs), limit)]
 }
 
 func (c Config) LoadRun(ctx context.Context, projectID, pipelineID int) (PipelineRun, []RunJob, []RunJob, error) {

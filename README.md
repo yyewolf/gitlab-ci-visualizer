@@ -51,15 +51,34 @@ overrides; only explicit overrides are passed to the analyzer. Use the file icon
 to preview multiline values from the configuration. GitLab project and group
 variable contents are not fetched.
 
+Use **Load file…** to switch to another checkout. In the browser, browse local
+folders, select a `.yml` or `.yaml` file, and click **Open project**. You can
+also enter an absolute path or one starting with `~/`. VS Code opens its
+native file picker.
+The branch dropdown lists the new project's GitLab branches. The initial
+selection prefers its protected default, then another protected branch, then
+its default branch. Selecting a listed branch loads the YAML at that ref
+without changing your checkout. Without GitLab access, glvis uses the local
+file and checkout branch.
+
 ### Pipeline Run
 
-Choose **Pipeline Run** under **Analysis mode**, enter a branch, and select
-**Find runs**. The dropdown combines recent branch and merge request pipelines
-and opens the latest run first. It shows the job statuses recorded by GitLab and
-links to the actual downstream runs, even when their branches have been deleted.
-Use **Refresh** to update the list and the selected run. Runs stay in separate
-tabs alongside Configuration Preview. Recorded stage and `needs:` links come
-from GitLab GraphQL when available.
+Choose **Pipeline Run** under **Analysis mode**. Pick a branch from the GitLab
+branch dropdown (or enter its name) and select **Find runs**. This combines
+branch and merge request pipelines. **Find last runs** shows the latest 10
+runs across the current GitLab project, regardless of the branch selection.
+Both searches list runs newest first and open the latest result.
+Alternatively, enter a
+**Pipeline ID** (the number in the GitLab pipeline URL) and select **Open by ID**
+to load a run in the current checkout's GitLab project, even if it isn't in
+the list. The sidebar shows the active run's status, ref, creation time,
+start and finish times (in local time), and GitLab-reported duration.
+Use **Refresh** to repeat the last search and update the selected run.
+
+Runs stay in separate tabs alongside Configuration Preview. The graph shows
+recorded job statuses and links to actual downstream runs, even when their
+branches have been deleted. Recorded stage and `needs:` links come from
+GitLab GraphQL when available.
 
 Each tab remembers its zoom and pan. Drag tabs to reorder them, or focus a
 tab and press **Alt + Left/Right**. Select a tab to switch the left panel

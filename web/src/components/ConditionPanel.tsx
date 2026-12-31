@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import PopupWindow from "./PopupWindow";
-import type { ConditionState } from "../types";
+import SourceFilePicker from "./SourceFilePicker";
+import type { ConditionState, ProjectSource } from "../types";
 
 interface Props {
   state: ConditionState;
@@ -9,6 +10,11 @@ interface Props {
   onAnalyzeWithGitlab?: () => void;
   gitlabMode?: boolean;
   loading: boolean;
+  source?: ProjectSource;
+  sourceBusy: boolean;
+  nativeFilePicker: boolean;
+  onLoadFile: (path?: string) => Promise<boolean>;
+  onLoadBranch: (branch: string) => Promise<boolean>;
   suggestedBranches?: string[];
   suggestedVariables?: string[];
   variableDefaults?: Record<string, string>;
@@ -27,9 +33,11 @@ const PIPELINE_SOURCES = [
   { value: "parent_pipeline", label: "Parent pipeline" },
 ];
 
-export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, suggestedBranches, suggestedVariables = [], variableDefaults = {} }: Props) {
-  const fileRef = useRef<HTMLInputElement>(null);
+export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWithGitlab, gitlabMode, loading, source, sourceBusy, nativeFilePicker, onLoadFile, onLoadBranch, suggestedBranches, suggestedVariables = [], variableDefaults = {} }: Props) {
   const [preview, setPreview] = useState<{ name: string; value: string } | null>(null);
+  const [filePopup, setFilePopup] = useState(false);
+  const [sourceError, setSourceError] = useState("");
+  const [manualBranch, setManualBranch] = useState(false);
 
   function set(patch: Partial<ConditionState>) {
     onChange({ ...state, ...patch });
@@ -55,13 +63,16 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
     }
   }
 
-  function loadFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => set({ yaml: reader.result as string });
-    reader.readAsText(file);
-    e.target.value = "";
+  async function loadFile(path?: string) {
+    setSourceError("");
+    try {
+      if (await onLoadFile(path)) {
+        setFilePopup(false);
+        setManualBranch(false);
+      }
+    } catch (err) {
+      setSourceError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return (
@@ -87,10 +98,13 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
             <button onClick={() => loadSample("triggers.yaml")} className={btn}>
               Triggers
             </button>
-            <button onClick={() => fileRef.current?.click()} className={btn}>
+            <button disabled={sourceBusy} onClick={() => {
+              setSourceError("");
+              if (nativeFilePicker) void loadFile();
+              else setFilePopup(true);
+            }} className={btn}>
               Load file…
             </button>
-            <input ref={fileRef} type="file" accept=".yaml,.yml" className="hidden" onChange={loadFile} />
           </div>
           <textarea
             className="w-full h-24 bg-zinc-800 text-zinc-300 border border-zinc-700 rounded px-2 py-1.5 text-[10px] font-mono resize-none overflow-auto focus:outline-none focus:border-zinc-500"
@@ -104,6 +118,9 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
               {state.yaml.split("\n").length} lines
             </p>
           )}
+          {source?.file && <p className="mt-1 break-all text-zinc-500">{source.file}</p>}
+          {source?.notice && <p className="mt-1 text-amber-400">{source.notice}</p>}
+          {!filePopup && sourceError && <p role="alert" className="mt-1 text-red-400">{sourceError}</p>}
         </div>
 
         {/* Pipeline source */}
@@ -127,24 +144,38 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
         <div>
           <Label>Branch</Label>
           {(() => {
-            const branches = [...new Set([...DEFAULT_BRANCHES, ...(suggestedBranches ?? [])])];
-            const isManual = state.branch !== "" && !branches.includes(state.branch);
+            const known = source?.branches ?? [];
+            const branches = known.length ? [...new Set([...known.map((branch) => branch.name), state.branch].filter(Boolean))]
+              : [...new Set([...DEFAULT_BRANCHES, ...(suggestedBranches ?? [])])];
+            const isManual = !known.length && (manualBranch || (state.branch !== "" && !branches.includes(state.branch)));
             const selectVal = isManual ? "__manual__" : state.branch;
             return (
               <>
                 <select
                   className={select}
+                  aria-label="Branch"
+                  disabled={sourceBusy}
                   value={selectVal}
-                  onChange={(e) => {
-                    if (e.target.value === "__manual__") set({ branch: "" });
-                    else set({ branch: e.target.value });
+                  onChange={async (event) => {
+                    const branch = event.target.value;
+                    setSourceError("");
+                    setManualBranch(branch === "__manual__");
+                    if (known.some((item) => item.name === branch)) {
+                      try {
+                        await onLoadBranch(branch);
+                      } catch (err) {
+                        setSourceError(err instanceof Error ? err.message : String(err));
+                      }
+                    } else {
+                      set({ branch: branch === "__manual__" ? "" : branch });
+                    }
                   }}
                 >
-                  <option value="">(not set)</option>
+                  {!known.length && <option value="">(not set)</option>}
                   {branches.map((b) => (
-                    <option key={b} value={b}>{b}</option>
+                    <option key={b} value={b}>{b}{known.find((branch) => branch.name === b)?.protected ? " · protected" : ""}</option>
                   ))}
-                  <option value="__manual__">Manual…</option>
+                  {!known.length && <option value="__manual__">Manual…</option>}
                 </select>
                 {(isManual || selectVal === "__manual__") && (
                   <input
@@ -252,7 +283,7 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
       <div className="p-4 border-t border-zinc-800 space-y-2">
         <button
           onClick={gitlabMode ? onAnalyzeWithGitlab : onAnalyze}
-          disabled={!state.yaml || loading}
+          disabled={!state.yaml || loading || sourceBusy}
           className="w-full bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-700 disabled:text-zinc-500 text-white text-xs font-medium py-2 rounded transition-colors"
         >
           {loading ? "Analyzing…" : gitlabMode ? "Analyze with GitLab" : "Analyze pipeline"}
@@ -267,6 +298,7 @@ export default function ConditionPanel({ state, onChange, onAnalyze, onAnalyzeWi
       <PopupWindow open={preview !== null} title={preview?.name ?? ""} width={672} height={400} onClose={() => setPreview(null)}>
         <pre className="min-h-0 flex-1 overflow-auto rounded bg-zinc-950 p-3 text-xs text-zinc-200">{preview?.value}</pre>
       </PopupWindow>
+      {filePopup && <SourceFilePicker busy={sourceBusy} error={sourceError} onOpen={loadFile} onClose={() => setFilePopup(false)} />}
     </aside>
   );
 }

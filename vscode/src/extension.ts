@@ -409,9 +409,9 @@ class PreviewPanel {
         case "analyze": {
           const result = await this.runAnalysis(msg.payload);
           if ("error" in result && result.error) {
-            this.panel.webview.postMessage({ type: "error", data: result.error });
+            this.panel.webview.postMessage({ type: "error", data: result.error, requestId: msg.requestId });
           } else {
-            this.panel.webview.postMessage({ type: "pipeline", data: result });
+            this.panel.webview.postMessage({ type: "pipeline", data: result, requestId: msg.requestId });
           }
           break;
         }
@@ -419,14 +419,14 @@ class PreviewPanel {
         case "analyze-with-gitlab": {
           const resolved = await this.resolveWithGitlab(msg.payload);
           if (resolved.error) {
-            this.panel.webview.postMessage({ type: "error", data: resolved.error });
+            this.panel.webview.postMessage({ type: "error", data: resolved.error, requestId: msg.requestId });
             break;
           }
           const result = await this.runAnalysis({ ...msg.payload, yaml: resolved.resolvedYaml! });
           if ("error" in result && result.error) {
-            this.panel.webview.postMessage({ type: "error", data: result.error });
+            this.panel.webview.postMessage({ type: "error", data: result.error, requestId: msg.requestId });
           } else {
-            this.panel.webview.postMessage({ type: "pipeline", data: result });
+            this.panel.webview.postMessage({ type: "pipeline", data: result, requestId: msg.requestId });
           }
           break;
         }
@@ -443,6 +443,30 @@ class PreviewPanel {
         case "run-request": {
           const answer = (data: object) => this.panel.webview.postMessage({ type: "run-response", requestId: msg.requestId, ...data });
           try {
+            if (msg.operation === "source") {
+              const branch = msg.payload?.branch;
+              let file = msg.payload?.file;
+              if (!branch && !file) {
+                const selected = await vscode.window.showOpenDialog({
+                  canSelectMany: false, openLabel: "Open GitLab CI file", filters: { YAML: ["yml", "yaml"] },
+                });
+                if (!selected?.length) {
+                  answer({ data: null });
+                  break;
+                }
+                file = selected[0].fsPath;
+              }
+              const response = await fetch(`${await this.getServer()}/api/source`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(branch ? { branch } : { file }),
+              });
+              if (!response.ok) answer({ error: (await response.text()).trim() });
+              else {
+                if (!branch) this.watchedUri = undefined;
+                answer({ data: await response.json() });
+              }
+              break;
+            }
             if (msg.operation === "save-artifact") {
               answer({ data: await this.saveArtifact(msg.payload) });
               break;
@@ -462,7 +486,7 @@ class PreviewPanel {
               answer({ data: !!destination });
               break;
             }
-            if (!["list", "graph", "trace", "artifacts", "artifact-preview"].includes(msg.operation)) break;
+            if (!["branches", "list", "graph", "trace", "artifacts", "artifact-preview"].includes(msg.operation)) break;
             const base = await this.getServer();
             const response = await fetch(`${base}/api/runs/${msg.operation}`, {
               method: "POST",

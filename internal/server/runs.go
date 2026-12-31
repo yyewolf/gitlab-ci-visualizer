@@ -22,9 +22,15 @@ func handleListRuns(opts Options) http.HandlerFunc {
 		}
 		var input struct {
 			Branch string `json:"branch"`
+			Recent bool   `json:"recent"`
 		}
-		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || strings.TrimSpace(input.Branch) == "" {
-			http.Error(writer, "a branch is required", http.StatusBadRequest)
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+			http.Error(writer, "invalid pipeline search", http.StatusBadRequest)
+			return
+		}
+		branch := strings.TrimSpace(input.Branch)
+		if (branch != "") == input.Recent {
+			http.Error(writer, "choose a branch or recent project runs", http.StatusBadRequest)
 			return
 		}
 		project := gitlab.DetectProjectFromDir(workDir(opts))
@@ -32,12 +38,43 @@ func handleListRuns(opts Options) http.HandlerFunc {
 			http.Error(writer, "could not identify a GitLab project from the origin remote", http.StatusBadRequest)
 			return
 		}
-		runs, err := opts.GitLab.ListRuns(request.Context(), project, strings.TrimSpace(input.Branch))
+		var runs []gitlab.PipelineRun
+		var err error
+		if input.Recent {
+			runs, err = opts.GitLab.ListRecentRuns(request.Context(), project)
+		} else {
+			runs, err = opts.GitLab.ListRuns(request.Context(), project, branch)
+		}
 		if err != nil {
 			writeAPIError(writer, err)
 			return
 		}
 		writeJSON(writer, runs)
+	}
+}
+
+func handleRunBranches(opts Options) http.HandlerFunc {
+	return func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		project := gitlab.DetectProjectFromDir(workDir(opts))
+		if project == "" {
+			http.Error(writer, "could not identify a GitLab project from the origin remote", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
+		defer cancel()
+		branches, err := opts.GitLab.Branches(ctx, project)
+		if err != nil {
+			writeAPIError(writer, err)
+			return
+		}
+		if branches == nil {
+			branches = []gitlab.Branch{}
+		}
+		writeJSON(writer, branches)
 	}
 }
 
@@ -51,17 +88,32 @@ func handleRunGraph(opts Options) http.HandlerFunc {
 			ProjectID  int `json:"project_id"`
 			PipelineID int `json:"pipeline_id"`
 		}
-		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || input.ProjectID <= 0 || input.PipelineID <= 0 {
-			http.Error(writer, "valid project and pipeline IDs are required", http.StatusBadRequest)
+		if err := json.NewDecoder(request.Body).Decode(&input); err != nil || input.ProjectID < 0 || input.PipelineID <= 0 {
+			http.Error(writer, "a valid pipeline ID is required (project ID is optional)", http.StatusBadRequest)
 			return
 		}
-		run, jobs, bridges, err := opts.GitLab.LoadRun(request.Context(), input.ProjectID, input.PipelineID)
+		ctx := request.Context()
+		projectID := input.ProjectID
+		if projectID == 0 {
+			project := gitlab.DetectProjectFromDir(workDir(opts))
+			if project == "" {
+				http.Error(writer, "could not identify a GitLab project from the origin remote", http.StatusBadRequest)
+				return
+			}
+			var err error
+			projectID, err = opts.GitLab.ProjectID(ctx, project)
+			if err != nil {
+				writeAPIError(writer, err)
+				return
+			}
+		}
+		run, jobs, bridges, err := opts.GitLab.LoadRun(ctx, projectID, input.PipelineID)
 		if err != nil {
 			writeAPIError(writer, err)
 			return
 		}
 		graph := buildRunGraph(run, jobs, bridges)
-		ctx, cancel := context.WithTimeout(request.Context(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		dependencies, configPath, complete, dependencyErr := opts.GitLab.RunDependencies(ctx, run)
 		if dependencyErr == nil {

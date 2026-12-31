@@ -29,7 +29,8 @@ type Options struct {
 	// /api/initial so the frontend can self-load. May be empty.
 	File string
 	// GitLab is the instance + token used for include/downstream resolution.
-	GitLab gitlab.Config
+	GitLab       gitlab.Config
+	GitLabForDir func(string) gitlab.Config
 	// WorkDir is the directory used for git-based project detection and for
 	// resolving local trigger:include files. Defaults to the process CWD.
 	WorkDir string
@@ -43,10 +44,13 @@ type initialResponse struct {
 	// GitLabAvailable is true when the server can resolve includes/downstream:
 	// a token is configured and the repo maps to a detectable project. The
 	// frontend uses this to default to GitLab-resolved analysis.
-	GitLabAvailable  bool   `json:"gitlab_available"`
-	GitLabInstance   string `json:"gitlab_instance,omitempty"`
-	GitLabProject    string `json:"gitlab_project,omitempty"`
-	GitLabProjectURL string `json:"gitlab_project_url,omitempty"`
+	GitLabAvailable  bool            `json:"gitlab_available"`
+	GitLabInstance   string          `json:"gitlab_instance,omitempty"`
+	GitLabProject    string          `json:"gitlab_project,omitempty"`
+	GitLabProjectURL string          `json:"gitlab_project_url,omitempty"`
+	Branches         []gitlab.Branch `json:"branches,omitempty"`
+	Switched         bool            `json:"switched,omitempty"`
+	Notice           string          `json:"notice,omitempty"`
 }
 
 // Serve binds a listener and runs the HTTP server until ctx is cancelled.
@@ -62,18 +66,22 @@ func Serve(ctx context.Context, opts Options, started func(url string)) error {
 		return fmt.Errorf("listen: %w", err)
 	}
 
+	session := &projectSession{current: projectSource{options: opts}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/analyze", handleAnalyze)
-	mux.HandleFunc("/api/initial", handleInitial(opts))
-	mux.HandleFunc("/api/resolve", handleResolve(opts))
-	mux.HandleFunc("/api/downstream", handleDownstream(opts))
-	mux.HandleFunc("/api/runs/list", handleListRuns(opts))
-	mux.HandleFunc("/api/runs/graph", handleRunGraph(opts))
-	mux.HandleFunc("/api/runs/trace", handleJobTrace(opts))
-	mux.HandleFunc("/api/runs/artifacts", handleArtifacts(opts))
-	mux.HandleFunc("/api/runs/artifact-preview", handleArtifactPreview(opts))
-	mux.HandleFunc("/api/runs/artifact-download", handleArtifactDownload(opts))
-	mux.HandleFunc("/api/watch", handleWatch(opts))
+	mux.HandleFunc("/api/initial", session.initial)
+	mux.HandleFunc("/api/source", session.switchSource)
+	mux.HandleFunc("/api/source/browse", session.browseSource)
+	mux.HandleFunc("/api/resolve", session.bind(handleResolve))
+	mux.HandleFunc("/api/downstream", session.bind(handleDownstream))
+	mux.HandleFunc("/api/runs/branches", session.bind(handleRunBranches))
+	mux.HandleFunc("/api/runs/list", session.bind(handleListRuns))
+	mux.HandleFunc("/api/runs/graph", session.bind(handleRunGraph))
+	mux.HandleFunc("/api/runs/trace", session.bind(handleJobTrace))
+	mux.HandleFunc("/api/runs/artifacts", session.bind(handleArtifacts))
+	mux.HandleFunc("/api/runs/artifact-preview", session.bind(handleArtifactPreview))
+	mux.HandleFunc("/api/runs/artifact-download", session.bind(handleArtifactDownload))
+	mux.HandleFunc("/api/watch", session.watch)
 
 	// Sample YAML files.
 	mux.HandleFunc("/samples/", func(w http.ResponseWriter, r *http.Request) {
@@ -139,40 +147,6 @@ func handleAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleInitial serves the autodetected file's contents, the current git
-// branch, and whether GitLab resolution is available, so the frontend can
-// self-load, auto-analyze, and default to GitLab-resolved analysis when possible.
-func handleInitial(opts Options) http.HandlerFunc {
-	project := gitlab.DetectProjectFromDir(workDir(opts))
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Content-Type", "application/json")
-
-		resp := initialResponse{
-			File:             opts.File,
-			Branch:           currentBranch(),
-			GitLabAvailable:  opts.GitLab.Configured() && project != "",
-			GitLabProject:    project,
-			GitLabProjectURL: gitlab.ProjectWebURL(opts.GitLab.URL, project),
-		}
-		if resp.GitLabAvailable {
-			resp.GitLabInstance = opts.GitLab.URL
-		}
-		if opts.File != "" {
-			data, err := os.ReadFile(opts.File)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			resp.YAML = string(data)
-		}
-
-		if err := json.NewEncoder(w).Encode(resp); err != nil {
-			log.Printf("encode initial: %v", err)
-		}
-	}
-}
-
 // handleWatch streams Server-Sent Events whenever the watched file changes.
 // It polls the file's modification time (no extra dependencies) and emits a
 // "change" event so the frontend can re-fetch and re-analyze. If no file is
@@ -227,8 +201,8 @@ func handleWatch(opts Options) http.HandlerFunc {
 }
 
 // currentBranch returns the current git branch, best-effort.
-func currentBranch() string {
-	out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output()
+func currentBranch(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "branch", "--show-current").Output()
 	if err != nil {
 		return ""
 	}

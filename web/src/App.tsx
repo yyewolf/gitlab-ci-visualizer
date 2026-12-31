@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import type { Viewport } from "@xyflow/react";
-import type { Pipeline, Job, JobTrace, ConditionState, DownstreamTarget, PipelineInput, PipelineRun } from "./types";
+import type { Pipeline, Job, JobTrace, ConditionState, DownstreamTarget, PipelineInput, PipelineRun, ProjectSource } from "./types";
 import ConditionPanel from "./components/ConditionPanel";
 import PipelineGraph from "./components/PipelineGraph";
 import ArtifactFlowView from "./components/ArtifactFlowView";
@@ -95,9 +95,9 @@ const vscodeApi = (() => {
 })();
 
 let sequence = 0;
-async function requestRun<Result>(operation: "list" | "graph" | "trace" | "save-trace" | "artifacts" | "artifact-preview" | "save-artifact", payload: object): Promise<Result> {
+async function requestRun<Result>(operation: "branches" | "list" | "graph" | "trace" | "save-trace" | "artifacts" | "artifact-preview" | "save-artifact" | "source", payload: object): Promise<Result> {
   if (!vscodeApi) {
-    const response = await fetch(`/api/runs/${operation}`, {
+    const response = await fetch(operation === "source" ? "/api/source" : `/api/runs/${operation}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
@@ -135,6 +135,12 @@ export default function App() {
   const [conditions, setConditions] = useState<ConditionState>(DEFAULT_STATE);
   const [pipeline, setPipeline] = useState<Pipeline>(EMPTY_PIPELINE);
   const [originProject, setOriginProject] = useState<{ name: string; url: string } | null>(null);
+  const [source, setSource] = useState<ProjectSource>();
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [sourceRevision, setSourceRevision] = useState(0);
+  const [projectRevision, setProjectRevision] = useState(0);
+  const sourcePending = useRef(false);
+  const analysisEpoch = useRef(0);
   const [{ tabId: activeTabId, mode: analysisMode }, setSelection] = useState(() => tabSelection(MAIN_TAB));
   const [jobLogs, setJobLogs] = useState<LogWindow[]>([]);
   const [artifactJob, setArtifactJob] = useState<ArtifactJob | null>(null);
@@ -181,6 +187,51 @@ export default function App() {
       if (id !== MAIN_TAB && !id.startsWith("run:")) viewports.current.delete(id);
     }
   }, [activateTab]);
+
+  const updateSource = useCallback((data: ProjectSource) => {
+    setSource(data);
+    setOriginProject(data.gitlab_project && data.gitlab_project_url ? { name: data.gitlab_project, url: data.gitlab_project_url } : null);
+    setGitlabMode(data.gitlab_available);
+  }, []);
+
+  const loadSource = useCallback(async (input: { file?: string; branch?: string }) => {
+    if (sourcePending.current) return false;
+    sourcePending.current = true;
+    setSourceBusy(true);
+    try {
+      const data = await requestRun<ProjectSource | null>("source", input);
+      if (!data) return false;
+      analysisEpoch.current++;
+      setPipeline(EMPTY_PIPELINE);
+      setLoading(false);
+      setError(null);
+      resetPreviewTabs();
+      if (input.branch === undefined) {
+        downstreamRequest.current = null;
+        setDownstreamLoading(false);
+        setDownstreamError(null);
+        setDownstreamTabs([]);
+        setRunParents({});
+        setTabOrder([]);
+        setSelectedJobs({});
+        setJobLogs([]);
+        openLogKeys.current.clear();
+        viewports.current.clear();
+        setProjectRevision((revision) => revision + 1);
+      }
+      setConditions((current) => ({
+        ...(input.branch === undefined ? DEFAULT_STATE : current),
+        yaml: data.yaml, branch: data.branch,
+      }));
+      updateSource(data);
+      setSourceRevision((revision) => revision + 1);
+      setPendingAnalyze(true);
+      return true;
+    } finally {
+      sourcePending.current = false;
+      setSourceBusy(false);
+    }
+  }, [resetPreviewTabs, updateSource]);
 
   const showRun = useCallback((graph: Pipeline) => {
     if (!graph.run) return;
@@ -237,12 +288,14 @@ export default function App() {
     const handler = (event: MessageEvent) => {
       const msg = event.data;
       if (msg?.type === "pipeline") {
+        if (msg.requestId !== analysisEpoch.current) return;
         setPipeline(normalizePipeline(msg.data));
         setError(null);
         setLoading(false);
       } else if (msg?.type === "downstream-pipeline") {
         finishDownstream(msg);
       } else if (msg?.type === "error") {
+        if (msg.requestId !== analysisEpoch.current) return;
         setError(msg.data);
         setPipeline(EMPTY_PIPELINE);
         setLoading(false);
@@ -267,18 +320,13 @@ export default function App() {
   // Standalone (glvis CLI) mode: fetch the autodetected/--file .gitlab-ci.yml
   // and current branch from the server, then queue an auto-analyze.
   const loadInitial = useCallback(async () => {
+    const epoch = analysisEpoch.current;
     try {
       const res = await fetch("/api/initial");
       if (!res.ok) return;
-      const data = (await res.json()) as {
-        yaml?: string;
-        branch?: string;
-        gitlab_available?: boolean;
-        gitlab_project?: string;
-        gitlab_project_url?: string;
-      };
-      setOriginProject(data.gitlab_project && data.gitlab_project_url
-        ? { name: data.gitlab_project, url: data.gitlab_project_url } : null);
+      const data = (await res.json()) as ProjectSource;
+      if (sourcePending.current || epoch !== analysisEpoch.current) return;
+      updateSource(data);
       if (!data.yaml) return;
       setConditions((c) => ({
         ...c,
@@ -287,12 +335,11 @@ export default function App() {
       }));
       // When the repo is hosted on a GitLab instance we have a token for,
       // default to GitLab-resolved analysis so include: directives resolve.
-      if (data.gitlab_available) setGitlabMode(true);
       setPendingAnalyze(true);
     } catch {
       // No initial file available - user can paste manually.
     }
-  }, []);
+  }, [updateSource]);
 
   useEffect(() => {
     if (vscodeApi) return;
@@ -308,7 +355,7 @@ export default function App() {
       loadInitial();
     });
     return () => source.close();
-  }, [loadInitial]);
+  }, [loadInitial, sourceRevision]);
 
   const buildVars = useCallback((c: ConditionState): Record<string, string> => {
     const vars: Record<string, string> = {};
@@ -378,7 +425,8 @@ export default function App() {
   }, [activeTabId]);
 
   const analyze = useCallback(async () => {
-    if (!conditions.yaml) return;
+    if (!conditions.yaml || sourcePending.current) return;
+    const requestId = ++analysisEpoch.current;
     setLoading(true);
     setError(null);
     resetPreviewTabs();
@@ -392,7 +440,7 @@ export default function App() {
     // In VSCode webview mode, delegate to the extension host via postMessage.
     // The response arrives through the message listener above (setLoading handled there).
     if (vscodeApi) {
-      vscodeApi.postMessage({ type: "analyze", payload });
+      vscodeApi.postMessage({ type: "analyze", payload, requestId });
       return;
     }
 
@@ -404,6 +452,7 @@ export default function App() {
         body: JSON.stringify(payload),
       });
       const data: Pipeline = await res.json();
+      if (requestId !== analysisEpoch.current) return;
       if (data.error) {
         setError(data.error);
         setPipeline(EMPTY_PIPELINE);
@@ -411,16 +460,17 @@ export default function App() {
         setPipeline(normalizePipeline(data));
       }
     } catch (e) {
-      setError(String(e));
+      if (requestId === analysisEpoch.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (requestId === analysisEpoch.current) setLoading(false);
     }
   }, [conditions, buildVars, resetPreviewTabs]);
 
   // Sends the YAML to the extension host for GitLab-resolved analysis.
   // Only meaningful inside a VS Code webview; standalone mode falls back to local.
   const analyzeWithGitlab = useCallback(async () => {
-    if (!conditions.yaml) return;
+    if (!conditions.yaml || sourcePending.current) return;
+    const requestId = ++analysisEpoch.current;
     setLoading(true);
     setError(null);
     resetPreviewTabs();
@@ -432,7 +482,7 @@ export default function App() {
     analysisVariables.current = payload.variables;
 
     if (vscodeApi) {
-      vscodeApi.postMessage({ type: "analyze-with-gitlab", payload });
+      vscodeApi.postMessage({ type: "analyze-with-gitlab", payload, requestId });
       return;
     }
 
@@ -445,12 +495,14 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (requestId !== analysisEpoch.current) return;
       if (!resolveRes.ok) {
         setError(await resolveRes.text());
         setPipeline(EMPTY_PIPELINE);
         return;
       }
       const { resolved_yaml } = (await resolveRes.json()) as { resolved_yaml: string };
+      if (requestId !== analysisEpoch.current) return;
 
       const res = await fetch("/api/analyze", {
         method: "POST",
@@ -458,6 +510,7 @@ export default function App() {
         body: JSON.stringify({ yaml: resolved_yaml, variables: payload.variables }),
       });
       const data: Pipeline = await res.json();
+      if (requestId !== analysisEpoch.current) return;
       if (data.error) {
         setError(data.error);
         setPipeline(EMPTY_PIPELINE);
@@ -465,16 +518,16 @@ export default function App() {
       }
       setPipeline(normalizePipeline(data));
     } catch (e) {
-      setError(String(e));
+      if (requestId === analysisEpoch.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (requestId === analysisEpoch.current) setLoading(false);
     }
   }, [conditions, buildVars, resetPreviewTabs]);
 
   const [pendingAnalyze, setPendingAnalyze] = useState(false);
 
   useEffect(() => {
-    if (pendingAnalyze && conditions.yaml) {
+    if (pendingAnalyze && conditions.yaml && !sourceBusy) {
       setPendingAnalyze(false);
       if (analysisMode === "run") return;
       if (gitlabMode) {
@@ -483,7 +536,7 @@ export default function App() {
         analyze();
       }
     }
-  }, [pendingAnalyze, conditions.yaml, analyze, analyzeWithGitlab, gitlabMode, analysisMode]);
+  }, [pendingAnalyze, conditions.yaml, analyze, analyzeWithGitlab, gitlabMode, analysisMode, sourceBusy]);
 
   const [sidebarOpen, setSidebarOpen] = useState(!vscodeApi);
   const [sidebarWidth, setSidebarWidth] = useState(256);
@@ -635,7 +688,7 @@ export default function App() {
             </select>
           </label>
           <div className={analysisMode === "run" ? "min-h-0 overflow-auto" : "hidden"}>
-            <RunPanel initialBranch={conditions.branch} request={requestRun} onGraph={showRun} />
+            <RunPanel key={projectRevision} visible={analysisMode === "run"} initialBranch={conditions.branch} projectBranches={source?.branches} request={requestRun} onGraph={showRun} activeRun={activePipeline.run} />
           </div>
           {analysisMode === "preview" && <div className="min-h-0 flex-1"><ConditionPanel
             state={conditions}
@@ -644,6 +697,11 @@ export default function App() {
             onAnalyzeWithGitlab={analyzeWithGitlab}
             gitlabMode={gitlabMode}
             loading={loading}
+            source={source}
+            sourceBusy={sourceBusy}
+            nativeFilePicker={!!vscodeApi}
+            onLoadFile={(file) => loadSource({ file })}
+            onLoadBranch={(branch) => loadSource({ branch })}
             suggestedBranches={pipeline.suggested_branches}
             suggestedVariables={pipeline.suggested_variables}
             variableDefaults={pipeline.variable_defaults}

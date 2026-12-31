@@ -68,9 +68,12 @@ The binary embeds `web/dist` and `samples` at compile time. Running `glvis` (or 
 - `GET /api/initial` - autodetected/--file YAML + branch + whether GitLab resolution is available
 - `POST /api/analyze` - analysis endpoint
 - `POST /api/resolve` - include resolution via the GitLab CI lint API
+- `POST /api/source` - switch by local YAML path or load the selected file at a GitLab branch
+- `POST /api/source/browse` - list folders and YAML filenames for the standalone file picker; local requests only
 - `POST /api/downstream` - resolve + analyze a trigger's downstream pipeline
-- `POST /api/runs/list` - find actual runs for a branch, including its merge request runs
-- `POST /api/runs/graph` - read recorded jobs and bridges by numeric project and pipeline ID
+- `POST /api/runs/branches` - list GitLab branches for the Pipeline Run picker in the active checkout
+- `POST /api/runs/list` - find runs for a branch (including its merge request runs) or the 10 latest project runs, newest first
+- `POST /api/runs/graph` - read recorded jobs, bridges, and nullable timing metadata by pipeline ID, defaulting to the active checkout's project if no numeric project ID is supplied
 - `POST /api/runs/trace` - read a bounded, non-cached job log on demand by project and job ID
 - `POST /api/runs/artifacts` and `POST /api/runs/artifact-preview` - list a run job's artifact directory and preview UTF-8 text
 - `GET /api/runs/artifact-download` - stream a single artifact or the ZIP as an attachment

@@ -3,6 +3,18 @@ export interface PipelineInput {
   variables: Record<string, string>;
 }
 
+export interface ProjectSource {
+  yaml: string;
+  branch: string;
+  file: string;
+  gitlab_available: boolean;
+  gitlab_project?: string;
+  gitlab_project_url?: string;
+  branches?: { name: string; protected: boolean; default: boolean }[];
+  switched?: boolean;
+  notice?: string;
+}
+
 export interface Pipeline {
   project?: string;
   project_url?: string;
@@ -85,6 +97,9 @@ export interface PipelineRun {
   status: string;
   source?: string;
   created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  duration?: number | null;
   web_url: string;
 }
 

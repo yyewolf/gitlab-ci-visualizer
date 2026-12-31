@@ -30,6 +30,29 @@ func TestRunGraphRetainsRecordedDownstreamIDs(t *testing.T) {
 	}
 }
 
+func TestRunGraphUsesExplicitProjectAndPreservesZeroDuration(t *testing.T) {
+	fakeGitLab := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/v4/projects/55/pipelines/27":
+			_, _ = fmt.Fprint(writer, `{"id":27,"duration":0,"started_at":null,"finished_at":null}`)
+		case "/api/v4/projects/55/pipelines/27/jobs", "/api/v4/projects/55/pipelines/27/bridges":
+			_, _ = fmt.Fprint(writer, `[]`)
+		default:
+			t.Errorf("unexpected GitLab request: %s", request.URL)
+			http.NotFound(writer, request)
+		}
+	}))
+	defer fakeGitLab.Close()
+	request := httptest.NewRequest(http.MethodPost, "/api/runs/graph", strings.NewReader(`{"project_id":55,"pipeline_id":27}`))
+	response := httptest.NewRecorder()
+	handleRunGraph(Options{WorkDir: t.TempDir(), GitLab: gitlab.Config{URL: fakeGitLab.URL, Token: "test"}})(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `"duration":0`) ||
+		strings.Contains(body, `"started_at"`) || strings.Contains(body, `"finished_at"`) {
+		t.Fatalf("unexpected run graph: %d %s", response.Code, body)
+	}
+}
+
 func TestAddRunDependenciesRetainsOnlyRecordedEdgesBetweenJobs(t *testing.T) {
 	graph := gitlabci.Output{Jobs: []gitlabci.Job{{Name: "build"}, {Name: "test"}}}
 	addRunDependencies(&graph, []gitlab.RunDependency{
